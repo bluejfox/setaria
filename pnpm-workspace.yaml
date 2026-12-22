@@ -1,0 +1,6 @@
+allowBuilds:
+  node-pty: true
+onlyBuiltDependencies:
+  - electron
+  - esbuild
+  - node-pty
