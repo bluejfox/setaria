@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { X } from 'lucide-react'
-import type { Project } from '@shared/types'
+import type { Project, TaskPriority } from '@shared/types'
 import { useAppStore } from '@/store'
+import { PRIORITY_OPTIONS } from '@/lib/task'
 
 const INPUT =
   'w-full rounded-md border border-line bg-frame px-2.5 py-1.5 text-[13px] text-ink outline-none transition-colors placeholder:text-faint focus:border-line-strong focus:ring-2 focus:ring-ink/10'
@@ -111,38 +112,38 @@ export function TaskDialog({
   onClose: () => void
 }) {
   const projects = useAppStore((s) => s.state?.projects ?? [])
-  const addManualTask = useAppStore((s) => s.addManualTask)
+  const columns = useAppStore((s) => s.state?.taskColumns ?? [])
+  const createTask = useAppStore((s) => s.createTask)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [projectId, setProjectId] = useState(defaultProjectId ?? '')
+  const [statusId, setStatusId] = useState(
+    () => columns.find((column) => column.id === 'todo')?.id ?? columns[0]?.id ?? 'todo'
+  )
+  const [priority, setPriority] = useState<TaskPriority>(null)
+  const [dueDate, setDueDate] = useState('')
+  const [tagsText, setTagsText] = useState('')
   const [saving, setSaving] = useState(false)
 
   const submit = async () => {
     if (!title.trim()) return
     setSaving(true)
-    const ok = await addManualTask({ projectId: projectId || null, title, description })
+    const ok = await createTask({
+      title,
+      description,
+      projectId: projectId || null,
+      statusId,
+      priority,
+      tags: tagsText.split(/[,，]/),
+      dueDate: dueDate || null
+    })
     setSaving(false)
     if (ok) onClose()
   }
 
   return (
     <Modal title="新建任务" onClose={onClose}>
-      <div className="flex flex-col gap-4">
-        <div>
-          <label className={LABEL}>归属项目</label>
-          <select
-            className={INPUT}
-            value={projectId}
-            onChange={(event) => setProjectId(event.target.value)}
-          >
-            <option value="">未归类</option>
-            {projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))}
-          </select>
-        </div>
+      <div className="flex flex-col gap-3.5">
         <div>
           <label className={LABEL}>任务标题</label>
           <input
@@ -156,10 +157,69 @@ export function TaskDialog({
         <div>
           <label className={LABEL}>描述（可选）</label>
           <textarea
-            className={`${INPUT} min-h-[72px] resize-y`}
+            className={`${INPUT} min-h-[76px] resize-y`}
             value={description}
             onChange={(event) => setDescription(event.target.value)}
           />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className={LABEL}>状态</label>
+            <select className={INPUT} value={statusId} onChange={(event) => setStatusId(event.target.value)}>
+              {columns.map((column) => (
+                <option key={column.id} value={column.id}>
+                  {column.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={LABEL}>优先级</label>
+            <select
+              className={INPUT}
+              value={priority ?? ''}
+              onChange={(event) => setPriority((event.target.value || null) as TaskPriority)}
+            >
+              {PRIORITY_OPTIONS.map((option) => (
+                <option key={option.label} value={option.value ?? ''}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className={LABEL}>截止日期</label>
+            <input
+              type="date"
+              className={`${INPUT} [color-scheme:dark]`}
+              value={dueDate}
+              onChange={(event) => setDueDate(event.target.value)}
+            />
+          </div>
+          <div>
+            <label className={LABEL}>项目</label>
+            <select
+              className={INPUT}
+              value={projectId}
+              onChange={(event) => setProjectId(event.target.value)}
+            >
+              <option value="">未归类</option>
+              {projects.map((project) => (
+                <option key={project.id} value={project.id}>
+                  {project.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="col-span-2">
+            <label className={LABEL}>标签（逗号分隔）</label>
+            <input
+              className={INPUT}
+              value={tagsText}
+              onChange={(event) => setTagsText(event.target.value)}
+              placeholder="例如：后端, UAT"
+            />
+          </div>
         </div>
         <div className="mt-0.5 flex justify-end gap-2">
           <button
@@ -173,7 +233,7 @@ export function TaskDialog({
             disabled={!title.trim() || saving}
             onClick={() => void submit()}
           >
-            {saving ? '保存中…' : '添加'}
+            {saving ? '保存中…' : '创建任务'}
           </button>
         </div>
       </div>

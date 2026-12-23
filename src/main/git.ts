@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type {
   GitChangedFile,
@@ -258,6 +258,93 @@ export async function resolveRepoRoot(dir: string): Promise<string | null> {
   const root = result.ok ? result.stdout.trim() : null
   repoRootCache.set(dir, root)
   return root
+}
+
+const repoIdentityCache = new Map<string, { root: string; name: string } | null>()
+
+export async function getRepoIdentity(dir: string): Promise<{ root: string; name: string } | null> {
+  const key = dir.replace(/\/+$/, '') || '/'
+  if (repoIdentityCache.has(key)) return repoIdentityCache.get(key) ?? null
+  const root = await resolveRepoRoot(key)
+  if (!root) {
+    repoIdentityCache.set(key, null)
+    return null
+  }
+  let name = basename(root)
+  const common = await git(root, ['rev-parse', '--git-common-dir'])
+  if (common.ok && common.stdout.trim()) {
+    const commonRaw = common.stdout.trim()
+    const commonAbs = isAbsolute(commonRaw) ? commonRaw : resolve(root, commonRaw)
+    const commonBase = basename(commonAbs)
+    name = commonBase === '.git' ? basename(dirname(commonAbs)) : commonBase.replace(/\.git$/, '') || name
+  }
+  const identity = { root, name }
+  repoIdentityCache.set(key, identity)
+  return identity
+}
+
+const childRepoCache = new Map<string, string[]>()
+const SKIP_REPO_SCAN_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'out',
+  'target',
+  'vendor',
+  'coverage',
+  '.next',
+  '.cache',
+  '.venv',
+  'venv'
+])
+
+export async function discoverChildRepos(dir: string, maxDepth = 3): Promise<string[]> {
+  const key = dir.replace(/\/+$/, '') || '/'
+  const cached = childRepoCache.get(key)
+  if (cached) return cached
+  const roots: string[] = []
+  let visited = 0
+  const walk = async (current: string, depth: number): Promise<void> => {
+    if (visited > 400) return
+    try {
+      await fs.access(join(current, '.git'))
+      roots.push(current)
+      return
+    } catch {
+      // 继续向下查找
+    }
+    if (depth >= maxDepth) return
+    let entries
+    try {
+      entries = await fs.readdir(current, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || SKIP_REPO_SCAN_DIRS.has(entry.name)) continue
+      visited++
+      await walk(join(current, entry.name), depth + 1)
+    }
+  }
+  await walk(key, 0)
+  childRepoCache.set(key, roots)
+  return roots
+}
+
+export async function findRepoForCommit(
+  hash: string,
+  candidateDirs: string[]
+): Promise<{ root: string; name: string } | null> {
+  const target = String(hash ?? '').trim()
+  if (!target) return null
+  const seen = new Set<string>()
+  for (const dir of candidateDirs) {
+    if (!dir || seen.has(dir)) continue
+    seen.add(dir)
+    const result = await git(dir, ['cat-file', '-e', `${target}^{commit}`])
+    if (result.ok) return await getRepoIdentity(dir)
+  }
+  return null
 }
 
 const commitDetailCache = new Map<string, GitCommitDetailResult>()

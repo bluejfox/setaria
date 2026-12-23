@@ -1,17 +1,18 @@
 import { Folder, LayoutDashboard, ListTodo, MessagesSquare, Plus } from 'lucide-react'
 import { useAppStore, type View } from '@/store'
-import { isActiveReview } from '@/lib/format'
+import { isClosedStatus } from '@/lib/task'
 
 export function Sidebar({ onNewProject }: { onNewProject: () => void }) {
   const state = useAppStore((s) => s.state)
   const view = useAppStore((s) => s.view)
   const projectId = useAppStore((s) => s.projectId)
   const setView = useAppStore((s) => s.setView)
+  const setTaskStatusFilter = useAppStore((s) => s.setTaskStatusFilter)
   if (!state) return null
 
   const tasks = state.tasks
-  const unconfirmed = tasks.filter((task) => task.reviewStatus === 'unconfirmed').length
-  const active = tasks.filter((task) => task.reviewStatus === 'todo' || task.reviewStatus === 'in_progress').length
+  const unconfirmed = tasks.filter((task) => task.statusId === 'unconfirmed').length
+  const active = tasks.filter((task) => task.statusId !== 'unconfirmed' && !isClosedStatus(task.statusId)).length
   const unassignedSessions = state.sessions.filter((session) => !session.projectId).length
 
   const navItems: Array<{ id: View; label: string; icon: typeof LayoutDashboard; alert?: boolean }> = [
@@ -39,7 +40,10 @@ export function Sidebar({ onNewProject }: { onNewProject: () => void }) {
               <button
                 key={item.id}
                 title={item.label}
-                onClick={() => setView(item.id)}
+                onClick={() => {
+                  if (item.id === 'tasks') setTaskStatusFilter('all')
+                  setView(item.id)
+                }}
                 className={`relative flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
                   selected ? 'bg-hover text-ink' : 'text-faint hover:bg-hover/60 hover:text-muted'
                 }`}
@@ -69,15 +73,16 @@ export function Sidebar({ onNewProject }: { onNewProject: () => void }) {
             )}
             {state.projects.map((project) => {
               const projectTasks = tasks.filter((task) => task.projectId === project.id)
-              const projectUnconfirmed = projectTasks.filter((task) => task.reviewStatus === 'unconfirmed').length
+              const projectUnconfirmed = projectTasks.filter((task) => task.statusId === 'unconfirmed').length
               const projectActive = projectTasks.filter(
-                (task) => isActiveReview(task.reviewStatus) && task.reviewStatus !== 'unconfirmed'
+                (task) => task.statusId !== 'unconfirmed' && !isClosedStatus(task.statusId)
               ).length
-              const selected = view === 'project' && projectId === project.id
+              const selected =
+                view !== 'dashboard' && view !== 'unassigned' && projectId === project.id
               return (
                 <button
                   key={project.id}
-                  onClick={() => setView('project', project.id)}
+                  onClick={() => setView(view === 'sessions' ? 'sessions' : 'tasks', project.id)}
                   className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-[13px] transition-colors ${
                     selected ? 'bg-hover text-ink' : 'text-muted hover:bg-hover/60 hover:text-ink'
                   }`}
@@ -94,8 +99,10 @@ export function Sidebar({ onNewProject }: { onNewProject: () => void }) {
             })}
             {unassignedSessions > 0 && (
               <button
-                onClick={() => setView('sessions')}
-                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-faint transition-colors hover:bg-hover/60 hover:text-muted"
+                onClick={() => setView('unassigned')}
+                className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-[12.5px] transition-colors hover:bg-hover/60 hover:text-muted ${
+                  view === 'unassigned' ? 'bg-hover text-ink' : 'text-faint'
+                }`}
               >
                 <span className="w-3.5" />
                 <span className="truncate">未归类会话</span>

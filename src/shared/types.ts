@@ -2,7 +2,109 @@ export type HarnessSource = 'claude' | 'codex' | 'manual'
 
 export type HarnessTaskStatus = 'pending' | 'in_progress' | 'completed' | 'unknown'
 
-export type ReviewStatus = 'unconfirmed' | 'todo' | 'in_progress' | 'done' | 'ignored'
+export type TaskPriority = 'P0' | 'P1' | 'P2' | 'P3' | null
+
+export type TaskColumnTone = 'warn' | 'info' | 'ok' | 'bad' | 'muted'
+
+export interface TaskColumn {
+  id: string
+  name: string
+  tone: TaskColumnTone
+}
+
+export interface TaskActivity {
+  id: string
+  type: 'created' | 'status' | 'edited' | 'session'
+  text: string
+  at: string
+  author?: 'me' | 'system'
+  field?: string
+  oldValue?: string
+  newValue?: string
+}
+
+export interface TaskComment {
+  id: string
+  text: string
+  createdAt: string
+  updatedAt?: string
+  edited?: boolean
+}
+
+export interface TaskItem {
+  id: string
+  number: number
+  provider: 'local'
+  projectId: string | null
+  origin: 'session' | 'manual'
+  source: HarnessSource
+  sessionId: string
+  sessionTitle: string
+  sessionCwd: string
+  title: string
+  description: string
+  statusId: string
+  priority: TaskPriority
+  tags: string[]
+  dueDate: string | null
+  harnessStatus: HarnessTaskStatus
+  order: number
+  createdAt: string
+  updatedAt: string
+  completedAt?: string
+  titleOverridden?: boolean
+  descriptionOverridden?: boolean
+  analysis?: boolean
+  comments: TaskComment[]
+  activity: TaskActivity[]
+}
+
+export type SessionAnalysisTaskStatus = 'completed' | 'in_progress' | 'not_started' | 'blocked'
+
+export interface SessionAnalysisTaskResult {
+  title: string
+  description: string
+  status: SessionAnalysisTaskStatus
+  evidence?: string
+}
+
+export interface SessionAnalysisRecord {
+  sessionId: string
+  fingerprint: string
+  analyzedAt: string
+  summary: string
+  outcome: 'completed' | 'partial' | 'blocked' | 'unknown'
+  tasks: SessionAnalysisTaskResult[]
+  error?: string
+}
+
+export interface TaskSourceInfo {
+  id: string
+  label: string
+  description?: string
+  available: boolean
+}
+
+export interface TaskCreateInput {
+  title: string
+  description?: string
+  projectId?: string | null
+  statusId?: string
+  priority?: TaskPriority
+  tags?: string[]
+  dueDate?: string | null
+}
+
+export interface TaskUpdateInput {
+  title?: string
+  description?: string
+  projectId?: string | null
+  statusId?: string
+  priority?: TaskPriority
+  tags?: string[]
+  dueDate?: string | null
+  beforeTaskId?: string | null
+}
 
 export interface Project {
   id: string
@@ -10,25 +112,6 @@ export interface Project {
   repoPaths: string[]
   todoProject?: string
   createdAt: string
-}
-
-export interface TaskItem {
-  id: string
-  projectId: string | null
-  source: HarnessSource
-  sessionId: string
-  sessionTitle: string
-  sessionCwd: string
-  title: string
-  description: string
-  harnessStatus: HarnessTaskStatus
-  reviewStatus: ReviewStatus
-  order: number
-  manual: boolean
-  createdAt: string
-  updatedAt: string
-  confirmedAt?: string
-  completedAt?: string
 }
 
 export interface SessionChangedFile {
@@ -50,6 +133,8 @@ export interface SessionCommit {
   subject: string
   committedAt: string
   repoPath: string
+  repoRoot?: string
+  repoName?: string
   filesChanged?: number
   insertions?: number
   deletions?: number
@@ -85,6 +170,10 @@ export interface SessionInfo {
   taskCompleted: number
   taskUnconfirmed: number
   taskOpen: number
+  summary?: string
+  outcome?: string
+  analysisAt?: string
+  analysisError?: string
 }
 
 export interface SuggestedProject {
@@ -94,13 +183,33 @@ export interface SuggestedProject {
   lastUpdatedAt: string
 }
 
+export interface ArchivedSessionRecord {
+  sessionId: string
+  title: string
+  cwd: string
+  archivedAt: string
+  archiveFile: string
+  entries: string[]
+  originalSize: number
+  archiveSize: number
+  summary?: string
+  outcome?: string
+  taskCount: number
+  completedTaskCount: number
+}
+
 export interface AppState {
   projects: Project[]
   sessions: SessionInfo[]
   tasks: TaskItem[]
+  taskColumns: TaskColumn[]
+  taskSources: TaskSourceInfo[]
   suggestedProjects: SuggestedProject[]
+  archivedSessions: ArchivedSessionRecord[]
   scannedAt: string
   claudeRoots: string[]
+  analysisPending: number
+  analysisRunning: boolean
 }
 
 export interface ProjectInput {
@@ -110,15 +219,10 @@ export interface ProjectInput {
   todoProject?: string
 }
 
-export interface ManualTaskInput {
-  projectId: string | null
-  title: string
-  description?: string
-}
-
 export interface TerminalStartInput {
   cwd: string
   resumeSessionId?: string
+  initialPrompt?: string
   title?: string
   projectId?: string | null
 }
@@ -243,9 +347,13 @@ export interface HarnessConsoleApi {
   rescan(): Promise<AppState>
   saveProject(input: ProjectInput): Promise<AppState>
   removeProject(id: string): Promise<AppState>
-  setTaskReview(id: string, reviewStatus: ReviewStatus): Promise<AppState>
-  addManualTask(input: ManualTaskInput): Promise<AppState>
+  createTask(input: TaskCreateInput): Promise<AppState>
+  updateTask(id: string, patch: TaskUpdateInput): Promise<AppState>
+  addTaskComment(id: string, text: string): Promise<AppState>
+  updateTaskComment(id: string, commentId: string, text: string): Promise<AppState>
+  deleteTaskComment(id: string, commentId: string): Promise<AppState>
   deleteTask(id: string): Promise<AppState>
+  saveTaskColumns(columns: TaskColumn[]): Promise<AppState>
   openPath(path: string): Promise<void>
   showItemInFolder(path: string): Promise<void>
   gitChanges(repoPath: string): Promise<GitChangesResult>
@@ -261,6 +369,9 @@ export interface HarnessConsoleApi {
     sessionId: string,
     filePath: string
   ): Promise<{ ok: boolean; events: SessionFileChangeEvent[]; error?: string }>
+  sessionArchive(sessionId: string): Promise<AppState>
+  sessionDelete(sessionId: string): Promise<AppState>
+  sessionRestore(sessionId: string): Promise<AppState>
 
   terminalStart(input: TerminalStartInput): Promise<TerminalTabInfo>
   terminalList(): Promise<TerminalTabInfo[]>
@@ -271,6 +382,7 @@ export interface HarnessConsoleApi {
   terminalBuffer(id: string): Promise<string>
   onTerminalData(callback: (payload: TerminalDataPayload) => void): () => void
   onTerminalExit(callback: (payload: TerminalExitPayload) => void): () => void
+  onStateUpdated(callback: (state: AppState) => void): () => void
 
   acpStart(input: AcpStartInput): Promise<AcpStartResult>
   acpPrompt(tabId: string, text: string): Promise<{ stopReason?: string }>

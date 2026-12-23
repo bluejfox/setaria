@@ -6,16 +6,17 @@ import type {
   AcpPlanEntry,
   AcpStartInput,
   AppState,
-  ManualTaskInput,
   Project,
   ProjectInput,
-  ReviewStatus,
+  TaskColumn,
+  TaskCreateInput,
+  TaskUpdateInput,
   TerminalStartInput,
   TerminalTabInfo
 } from '@shared/types'
 
-export type View = 'dashboard' | 'tasks' | 'sessions' | 'project'
-export type TaskTab = 'all' | ReviewStatus
+export type View = 'dashboard' | 'tasks' | 'sessions' | 'project' | 'unassigned'
+export type TaskViewMode = 'list' | 'board'
 
 export interface TerminalTabState extends TerminalTabInfo {
   kind: 'terminal'
@@ -71,16 +72,22 @@ interface AppStore {
   loading: boolean
   scanning: boolean
   view: View
-  tasksTab: TaskTab
+  viewNonce: number
   projectId: string | null
   sessionId: string | null
+  selectedTaskId: string | null
+  taskView: TaskViewMode
+  taskStatusFilter: string
   toast: { text: string; kind: 'info' | 'error' } | null
   tabs: WorkspaceTab[]
   activeTabId: string | null
   init: () => Promise<void>
   setView: (view: View, projectId?: string | null) => void
-  openTaskTab: (tab: TaskTab) => void
-  setTasksTab: (tab: TaskTab) => void
+  openTaskFilter: (statusId: string) => void
+  setTaskStatusFilter: (statusId: string) => void
+  setTaskView: (view: TaskViewMode) => void
+  openTask: (taskId: string) => void
+  closeTask: () => void
   setActiveTab: (tabId: string | null) => void
   openSession: (sessionId: string) => void
   closeSession: () => void
@@ -88,13 +95,21 @@ interface AppStore {
   rescanSilent: () => Promise<void>
   saveProject: (input: ProjectInput) => Promise<boolean>
   removeProject: (id: string) => Promise<boolean>
-  setTaskReview: (id: string, status: ReviewStatus) => Promise<void>
-  addManualTask: (input: ManualTaskInput) => Promise<boolean>
-  deleteTask: (id: string) => Promise<void>
+  createTask: (input: TaskCreateInput) => Promise<boolean>
+  updateTask: (id: string, patch: TaskUpdateInput) => Promise<boolean>
+  addTaskComment: (id: string, text: string) => Promise<boolean>
+  updateTaskComment: (taskId: string, commentId: string, text: string) => Promise<boolean>
+  deleteTaskComment: (taskId: string, commentId: string) => Promise<boolean>
+  deleteTask: (id: string) => Promise<boolean>
+  saveTaskColumns: (columns: TaskColumn[]) => Promise<boolean>
+  startTaskSession: (taskId: string, mode: 'chat' | 'terminal') => Promise<void>
+  archiveSession: (sessionId: string) => Promise<boolean>
+  deleteSession: (sessionId: string) => Promise<boolean>
+  restoreSession: (sessionId: string) => Promise<boolean>
   notify: (text: string, kind?: 'info' | 'error') => void
 
   openTerminalTab: (input: TerminalStartInput) => Promise<void>
-  openAcpTab: (input: Omit<AcpStartInput, 'tabId'>) => Promise<void>
+  openAcpTab: (input: Omit<AcpStartInput, 'tabId'> & { initialPrompt?: string }) => Promise<void>
   openChangesTab: (input: { cwd: string; title?: string; projectId?: string | null }) => void
   closeTab: (tabId: string) => Promise<void>
   sendAcpPrompt: (tabId: string, text: string) => Promise<void>
@@ -128,9 +143,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
   loading: true,
   scanning: false,
   view: 'dashboard',
-  tasksTab: 'all',
+  viewNonce: 0,
   projectId: null,
   sessionId: null,
+  selectedTaskId: null,
+  taskView: 'list',
+  taskStatusFilter: 'all',
   toast: null,
   tabs: [],
   activeTabId: null,
@@ -150,14 +168,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
-  setView: (view, projectId) =>
-    set({
-      view,
-      projectId: projectId ?? (view === 'project' ? get().projectId : null),
-      activeTabId: null
-    }),
-  openTaskTab: (tab) => set({ view: 'tasks', tasksTab: tab, projectId: null, activeTabId: null }),
-  setTasksTab: (tab) => set({ tasksTab: tab }),
+  setView: (view, projectId) => {
+    const projects = get().state?.projects ?? []
+    const candidate = projectId ?? get().projectId
+    const nextProjectId =
+      projects.find((project) => project.id === candidate)?.id ?? projects[0]?.id ?? null
+    set({ view, projectId: nextProjectId, activeTabId: null, viewNonce: get().viewNonce + 1 })
+  },
+  openTaskFilter: (statusId) => {
+    get().setView('tasks')
+    set({ taskStatusFilter: statusId })
+  },
+  setTaskStatusFilter: (statusId) => set({ taskStatusFilter: statusId }),
+  setTaskView: (taskView) => set({ taskView }),
+  openTask: (taskId) => set({ selectedTaskId: taskId }),
+  closeTask: () => set({ selectedTaskId: null }),
   setActiveTab: (tabId) => set({ activeTabId: tabId }),
   openSession: (sessionId) => set({ sessionId }),
   closeSession: () => set({ sessionId: null }),
@@ -213,23 +238,58 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
-  setTaskReview: async (id, reviewStatus) => {
+  createTask: async (input) => {
     try {
-      const state = await window.api.setTaskReview(id, reviewStatus)
+      const state = await window.api.createTask(input)
       set({ state })
+      get().notify('任务已创建')
+      return true
     } catch (error) {
-      get().notify(`更新失败：${errorText(error)}`, 'error')
+      get().notify(`创建失败：${errorText(error)}`, 'error')
+      return false
     }
   },
 
-  addManualTask: async (input) => {
+  updateTask: async (id, patch) => {
     try {
-      const state = await window.api.addManualTask(input)
+      const state = await window.api.updateTask(id, patch)
       set({ state })
-      get().notify('任务已添加')
       return true
     } catch (error) {
-      get().notify(`添加失败：${errorText(error)}`, 'error')
+      get().notify(`更新失败：${errorText(error)}`, 'error')
+      return false
+    }
+  },
+
+  addTaskComment: async (id, text) => {
+    try {
+      const state = await window.api.addTaskComment(id, text)
+      set({ state })
+      return true
+    } catch (error) {
+      get().notify(`添加评论失败：${errorText(error)}`, 'error')
+      return false
+    }
+  },
+
+  updateTaskComment: async (taskId, commentId, text) => {
+    try {
+      const state = await window.api.updateTaskComment(taskId, commentId, text)
+      set({ state })
+      return true
+    } catch (error) {
+      get().notify(`更新评论失败：${errorText(error)}`, 'error')
+      return false
+    }
+  },
+
+  deleteTaskComment: async (taskId, commentId) => {
+    try {
+      const state = await window.api.deleteTaskComment(taskId, commentId)
+      set({ state })
+      return true
+    } catch (error) {
+      get().notify(`删除评论失败：${errorText(error)}`, 'error')
       return false
     }
   },
@@ -237,9 +297,134 @@ export const useAppStore = create<AppStore>((set, get) => ({
   deleteTask: async (id) => {
     try {
       const state = await window.api.deleteTask(id)
-      set({ state })
+      set((prev) => ({
+        state,
+        selectedTaskId: prev.selectedTaskId === id ? null : prev.selectedTaskId
+      }))
+      get().notify('任务已删除')
+      return true
     } catch (error) {
       get().notify(`删除失败：${errorText(error)}`, 'error')
+      return false
+    }
+  },
+
+  saveTaskColumns: async (columns) => {
+    try {
+      const state = await window.api.saveTaskColumns(columns)
+      set({ state })
+      get().notify('列配置已保存')
+      return true
+    } catch (error) {
+      get().notify(`保存列配置失败：${errorText(error)}`, 'error')
+      return false
+    }
+  },
+
+  startTaskSession: async (taskId, mode) => {
+    const state = get().state
+    const task = state?.tasks.find((item) => item.id === taskId)
+    if (!task || !state) return
+    const project = state.projects.find((item) => item.id === task.projectId)
+    const linkedSession = task.sessionId ? state.sessions.find((item) => item.id === task.sessionId) : undefined
+    if (task.sessionId) {
+      if (!linkedSession) {
+        get().notify('关联会话已归档或不存在，恢复会话后才能继续', 'error')
+        return
+      }
+      const cwd = linkedSession.cwd || task.sessionCwd || project?.repoPaths[0] || ''
+      if (!cwd) {
+        get().notify('该会话没有工作目录，无法继续', 'error')
+        return
+      }
+      get().closeTask()
+      if (mode === 'chat') {
+        await get().openAcpTab({
+          cwd,
+          sessionId: linkedSession.id,
+          title: `续跑 · ${linkedSession.title}`,
+          projectId: linkedSession.projectId
+        })
+      } else {
+        await get().openTerminalTab({
+          cwd,
+          resumeSessionId: linkedSession.id,
+          title: `续跑 · ${linkedSession.title}`,
+          projectId: linkedSession.projectId
+        })
+      }
+      return
+    }
+    const cwd = task.sessionCwd || project?.repoPaths[0] || ''
+    if (!cwd) {
+      get().notify('该任务没有关联项目或会话目录，无法启动会话', 'error')
+      return
+    }
+    const lines = [`任务 #${task.number}：${task.title}`]
+    if (task.description) lines.push(`\n描述：\n${task.description}`)
+    if (task.priority) lines.push(`优先级：${task.priority}`)
+    if (task.tags.length > 0) lines.push(`标签：${task.tags.join('、')}`)
+    if (task.dueDate) lines.push(`截止日期：${task.dueDate}`)
+    lines.push('\n请先了解相关上下文，再开始处理这个任务。')
+    const initialPrompt = lines.join('\n')
+    get().closeTask()
+    if (mode === 'chat') {
+      await get().openAcpTab({
+        cwd,
+        title: `任务 #${task.number} · ${task.title.slice(0, 24)}`,
+        projectId: task.projectId,
+        initialPrompt
+      })
+    } else {
+      await get().openTerminalTab({
+        cwd,
+        title: `任务 #${task.number} · ${task.title.slice(0, 24)}`,
+        projectId: task.projectId,
+        initialPrompt
+      })
+    }
+  },
+
+  archiveSession: async (sessionId) => {
+    try {
+      const state = await window.api.sessionArchive(sessionId)
+      set((prev) => ({ state, sessionId: prev.sessionId === sessionId ? null : prev.sessionId }))
+      get().notify('会话已归档并压缩')
+      return true
+    } catch (error) {
+      get().notify(`归档失败：${errorText(error)}`, 'error')
+      return false
+    }
+  },
+
+  deleteSession: async (sessionId) => {
+    try {
+      const state = await window.api.sessionDelete(sessionId)
+      set((prev) => ({
+        state,
+        sessionId: prev.sessionId === sessionId ? null : prev.sessionId,
+        selectedTaskId:
+          prev.selectedTaskId && state.tasks.some((task) => task.id === prev.selectedTaskId)
+            ? prev.selectedTaskId
+            : null
+      }))
+      get().notify('会话已从磁盘删除')
+      return true
+    } catch (error) {
+      get().notify(`删除失败：${errorText(error)}`, 'error')
+      return false
+    }
+  },
+
+  restoreSession: async (sessionId) => {
+    try {
+      const state = await window.api.sessionRestore(sessionId)
+      set({ state })
+      get().notify('会话已恢复')
+      return true
+    } catch (error) {
+      get().notify(`恢复失败：${errorText(error)}`, 'error')
+      return false
     }
   },
 
@@ -256,6 +441,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   openAcpTab: async (input) => {
+    const { initialPrompt, ...startInput } = input
     const tabId = newId('acp')
     const title = input.title || 'Claude Code · 新会话'
     const tab: AcpTabState = {
@@ -273,7 +459,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
     set((prev) => ({ tabs: [...prev.tabs, tab], activeTabId: tabId }))
     try {
-      const result = await window.api.acpStart({ ...input, tabId })
+      const result = await window.api.acpStart({ ...startInput, tabId })
       set((prev) => ({
         tabs: updateTab<AcpTabState>(prev.tabs, tabId, (current) => ({
           ...current,
@@ -283,6 +469,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
           status: current.status === 'loading' ? 'idle' : current.status
         }))
       }))
+      if (initialPrompt?.trim()) {
+        void get().sendAcpPrompt(tabId, initialPrompt)
+      }
     } catch (error) {
       set((prev) => ({
         tabs: updateTab<AcpTabState>(prev.tabs, tabId, (current) => ({
@@ -386,6 +575,10 @@ function bindGlobalListeners(
       tabs: updateTab<TerminalTabState>(prev.tabs, id, (tab) => ({ ...tab, status: 'exited', exitCode }))
     }))
     setTimeout(() => void get().rescanSilent(), 900)
+  })
+
+  window.api.onStateUpdated((state) => {
+    set({ state })
   })
 
   window.api.onAcpEvent((event: AcpEvent) => {

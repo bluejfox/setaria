@@ -1,30 +1,53 @@
-import { FileDiff, Folder, FolderOpen, MessageSquare, Pencil, Plus, SquareTerminal, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Archive, FileDiff, Folder, FolderOpen, Kanban, List, MessageSquare, Pencil, Plus, RotateCcw, SquareTerminal, Trash2 } from 'lucide-react'
 import type { Project } from '@shared/types'
 import { projectById, useAppStore } from '@/store'
 import { TaskRow } from '@/components/TaskRow'
 import { SessionList } from '@/components/SessionList'
-import { isActiveReview } from '@/lib/format'
+import { BoardView } from '@/views/TasksView'
+import { isClosedStatus } from '@/lib/task'
+import { formatBytes, formatTime } from '@/lib/format'
 
-const STATUS_RANK: Record<string, number> = { unconfirmed: 0, todo: 1, in_progress: 2 }
+export type ProjectTab = 'all' | 'unconfirmed' | 'open' | 'done' | 'cancelled' | 'sessions' | 'archived'
+
 const BTN =
   'inline-flex h-7 items-center gap-1.5 rounded-md border border-line px-2.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink'
 
 export function ProjectView({
+  initialTab = 'all',
   onEditProject,
   onNewTask
 }: {
+  initialTab?: ProjectTab
   onEditProject: (project: Project) => void
   onNewTask: () => void
 }) {
   const state = useAppStore((s) => s.state)
   const projectId = useAppStore((s) => s.projectId)
+  const view = useAppStore((s) => s.view)
+  const sessionsPage = view === 'sessions'
   const setView = useAppStore((s) => s.setView)
   const removeProject = useAppStore((s) => s.removeProject)
   const openAcpTab = useAppStore((s) => s.openAcpTab)
   const openTerminalTab = useAppStore((s) => s.openTerminalTab)
   const openChangesTab = useAppStore((s) => s.openChangesTab)
   const notify = useAppStore((s) => s.notify)
+  const restoreSession = useAppStore((s) => s.restoreSession)
+  const deleteSession = useAppStore((s) => s.deleteSession)
+  const taskView = useAppStore((s) => s.taskView)
+  const setTaskView = useAppStore((s) => s.setTaskView)
+  const updateTask = useAppStore((s) => s.updateTask)
+  const openTask = useAppStore((s) => s.openTask)
+  const [tab, setTab] = useState<ProjectTab>(initialTab)
+  const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null)
+  const [dragOverColumn, setDragOverColumn] = useState<string | null>(null)
   const project = projectById(state?.projects ?? [], projectId)
+
+  useEffect(() => {
+    setTab(initialTab)
+    setDraggingTaskId(null)
+    setDragOverColumn(null)
+  }, [project?.id, initialTab])
 
   if (!state || !project) {
     return (
@@ -38,20 +61,56 @@ export function ProjectView({
   }
 
   const projectTasks = state.tasks.filter((task) => task.projectId === project.id)
-  const activeTasks = projectTasks
-    .filter((task) => isActiveReview(task.reviewStatus))
-    .sort(
-      (a, b) =>
-        (STATUS_RANK[a.reviewStatus] ?? 9) - (STATUS_RANK[b.reviewStatus] ?? 9) ||
-        (b.updatedAt || '').localeCompare(a.updatedAt || '')
-    )
-  const doneTasks = projectTasks.filter((task) => task.reviewStatus === 'done')
-  const ignoredCount = projectTasks.filter((task) => task.reviewStatus === 'ignored').length
+  const doneTasks = projectTasks.filter((task) => task.statusId === 'done')
   const sessions = state.sessions.filter((session) => session.projectId === project.id)
-  const unconfirmed = projectTasks.filter((task) => task.reviewStatus === 'unconfirmed').length
-  const open = projectTasks.filter(
-    (task) => task.reviewStatus === 'todo' || task.reviewStatus === 'in_progress'
-  ).length
+  const unconfirmedTasks = projectTasks.filter((task) => task.statusId === 'unconfirmed')
+  const openTasks = projectTasks.filter(
+    (task) => task.statusId !== 'unconfirmed' && !isClosedStatus(task.statusId)
+  )
+  const cancelledTasks = projectTasks.filter((task) => task.statusId === 'cancelled')
+  const archivedForProject = state.archivedSessions.filter(
+    (record) =>
+      record.cwd &&
+      project.repoPaths.some((path) => record.cwd === path || record.cwd.startsWith(`${path}/`))
+  )
+  const activeTasks = [...projectTasks].sort((a, b) => a.order - b.order || a.number - b.number)
+  const tasksForTab =
+    tab === 'unconfirmed'
+      ? unconfirmedTasks
+      : tab === 'open'
+        ? openTasks
+        : tab === 'done'
+          ? doneTasks
+          : tab === 'cancelled'
+            ? cancelledTasks
+            : activeTasks
+  const taskTabs: Array<{ id: ProjectTab; label: string; count: number }> = [
+    { id: 'all', label: '所有', count: projectTasks.length },
+    { id: 'unconfirmed', label: '待确认', count: unconfirmedTasks.length },
+    { id: 'open', label: '未完成', count: openTasks.length },
+    { id: 'done', label: '已完成', count: doneTasks.length },
+    ...(cancelledTasks.length > 0 ? [{ id: 'cancelled' as ProjectTab, label: '已取消', count: cancelledTasks.length }] : [])
+  ]
+  const sessionTabs: Array<{ id: ProjectTab; label: string; count: number }> = [
+    { id: 'sessions', label: '会话', count: sessions.length },
+    { id: 'archived', label: '已归档', count: archivedForProject.length }
+  ]
+
+  const tasksForColumn = (columnId: string) =>
+    projectTasks
+      .filter((task) => task.statusId === columnId)
+      .sort((a, b) => a.order - b.order || a.number - b.number)
+
+  const handleDropOnColumn = async (columnId: string, event: React.DragEvent) => {
+    event.preventDefault()
+    const taskId = event.dataTransfer.getData('text/task-id') || draggingTaskId
+    setDragOverColumn(null)
+    setDraggingTaskId(null)
+    if (!taskId) return
+    const task = projectTasks.find((item) => item.id === taskId)
+    if (!task || task.statusId === columnId) return
+    await updateTask(taskId, { statusId: columnId })
+  }
 
   const launchChat = () => {
     const cwd = project.repoPaths[0]
@@ -123,24 +182,50 @@ export function ProjectView({
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-line pt-3 text-[12px] text-muted">
-          <span>
-            <span className="tabular-nums text-warn">{unconfirmed}</span> 待确认
-          </span>
-          <span>
-            <span className="tabular-nums text-info">{open}</span> 未完成
-          </span>
-          <span>
-            <span className="tabular-nums text-ok">{doneTasks.length}</span> 已完成
-          </span>
-          <span>
-            <span className="tabular-nums text-ink">{sessions.length}</span> 会话
-          </span>
-          {ignoredCount > 0 && (
-            <span className="text-faint">
-              <span className="tabular-nums">{ignoredCount}</span> 已忽略
-            </span>
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+          {!sessionsPage && (
+            <div className="flex items-center gap-0.5 rounded-md border border-line bg-panel p-0.5">
+              <button
+                onClick={() => setTaskView('list')}
+                className={`flex h-6 items-center gap-1.5 rounded px-2 text-[12px] transition-colors ${
+                  taskView === 'list' ? 'bg-hover text-ink' : 'text-faint hover:text-ink'
+                }`}
+              >
+                <List size={12} />
+                列表
+              </button>
+              <button
+                onClick={() => setTaskView('board')}
+                className={`flex h-6 items-center gap-1.5 rounded px-2 text-[12px] transition-colors ${
+                  taskView === 'board' ? 'bg-hover text-ink' : 'text-faint hover:text-ink'
+                }`}
+              >
+                <Kanban size={12} />
+                看板
+              </button>
+            </div>
           )}
+          {sessionsPage || taskView === 'list' ? (
+            <div className="flex flex-wrap items-center gap-1" role="tablist">
+              {(sessionsPage ? sessionTabs : taskTabs).map((item) => {
+                const active = tab === item.id
+                return (
+                  <button
+                    key={item.id}
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setTab(item.id)}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] transition-colors ${
+                      active ? 'bg-hover font-medium text-ink' : 'text-muted hover:bg-hover/60 hover:text-ink'
+                    }`}
+                  >
+                    {item.label}
+                    <span className={`tabular-nums ${active ? 'text-muted' : 'text-faint'}`}>{item.count}</span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : null}
           <div className="ml-auto flex items-center gap-1.5">
             <button className={BTN} onClick={launchChanges} title="查看项目工作区 git 改动">
               <FileDiff size={13} />
@@ -166,48 +251,104 @@ export function ProjectView({
         </div>
       </section>
 
-      <section>
-        <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">
-          未完成任务 <span className="ml-1 tabular-nums">{activeTasks.length}</span>
-        </h2>
-        {activeTasks.length === 0 ? (
-          <div className="rounded-lg border border-line bg-panel px-3.5 py-6 text-center text-[12.5px] text-faint">
-            该项目暂无未完成任务
-          </div>
-        ) : (
-          <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
-            {activeTasks.map((task) => (
-              <TaskRow key={task.id} task={task} showProject={false} />
-            ))}
-          </div>
-        )}
-      </section>
-
-      {doneTasks.length > 0 && (
-        <details>
-          <summary className="mb-2 cursor-pointer select-none text-[11px] font-semibold uppercase tracking-wider text-faint hover:text-muted">
-            已完成 <span className="ml-1 tabular-nums">{doneTasks.length}</span>
-          </summary>
-          <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
-            {doneTasks.map((task) => (
-              <TaskRow key={task.id} task={task} showProject={false} />
-            ))}
-          </div>
-        </details>
+      {sessionsPage && tab === 'sessions' ? (
+        <section>
+          {sessions.length === 0 ? (
+            <div className="rounded-lg border border-line bg-panel px-3.5 py-6 text-center text-[12.5px] text-faint">
+              没有归属到该项目的会话（检查仓库路径是否覆盖会话工作目录）
+            </div>
+          ) : (
+            <SessionList sessions={sessions} hideProject />
+          )}
+        </section>
+      ) : sessionsPage && tab === 'archived' ? (
+        <section>
+          {archivedForProject.length === 0 ? (
+            <div className="rounded-lg border border-line bg-panel px-3.5 py-6 text-center text-[12.5px] text-faint">
+              该项目暂无已归档会话
+            </div>
+          ) : (
+            <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
+              {archivedForProject.map((record) => (
+                <div key={record.sessionId} className="flex items-start gap-3 px-3.5 py-2.5">
+                  <Archive size={14} strokeWidth={1.8} className="mt-0.5 shrink-0 text-faint" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-[13px] font-medium text-ink">{record.title}</span>
+                      <span className="shrink-0 text-[11px] text-faint">归档于 {formatTime(record.archivedAt)}</span>
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-faint">{record.cwd || '—'}</div>
+                    {record.summary && (
+                      <p className="mt-1 line-clamp-2 text-[12px] leading-[18px] text-muted">{record.summary}</p>
+                    )}
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 text-[11px] text-faint">
+                      <span>
+                        {record.taskCount > 0
+                          ? `任务 ${record.completedTaskCount}/${record.taskCount} 完成`
+                          : '无关联任务'}
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {formatBytes(record.originalSize)} → {formatBytes(record.archiveSize)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5 self-center">
+                    <button
+                      className={BTN}
+                      onClick={() => void restoreSession(record.sessionId)}
+                      title="解压归档并恢复到 Claude Code 会话目录"
+                    >
+                      <RotateCcw size={12} />
+                      恢复
+                    </button>
+                    <button
+                      className={`${BTN} hover:border-bad/40 hover:text-bad`}
+                      onClick={() => {
+                        if (window.confirm(`物理删除已归档会话「${record.title}」及其压缩包？\n无法恢复。`)) {
+                          void deleteSession(record.sessionId)
+                        }
+                      }}
+                      title="永久删除归档压缩包"
+                    >
+                      <Trash2 size={12} />
+                      删除
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : taskView === 'board' ? (
+        <section>
+          <BoardView
+            columns={state.taskColumns}
+            tasksForColumn={tasksForColumn}
+            projects={state.projects}
+            openTask={openTask}
+            draggingTaskId={draggingTaskId}
+            dragOverColumn={dragOverColumn}
+            setDraggingTaskId={setDraggingTaskId}
+            onDragOverColumn={setDragOverColumn}
+            onDropColumn={handleDropOnColumn}
+          />
+        </section>
+      ) : (
+        <section>
+          {tasksForTab.length === 0 ? (
+            <div className="rounded-lg border border-line bg-panel px-3.5 py-6 text-center text-[12.5px] text-faint">
+              {tab === 'all' ? '该项目暂无任务' : '该页签暂无任务'}
+            </div>
+          ) : (
+            <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
+              {tasksForTab.map((task) => (
+                <TaskRow key={task.id} task={task} showProject={false} />
+              ))}
+            </div>
+          )}
+        </section>
       )}
-
-      <section>
-        <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">
-          会话 <span className="ml-1 tabular-nums">{sessions.length}</span>
-        </h2>
-        {sessions.length === 0 ? (
-          <div className="rounded-lg border border-line bg-panel px-3.5 py-6 text-center text-[12.5px] text-faint">
-            没有归属到该项目的会话（检查仓库路径是否覆盖会话工作目录）
-          </div>
-        ) : (
-          <SessionList sessions={sessions} hideProject />
-        )}
-      </section>
     </div>
   )
 }

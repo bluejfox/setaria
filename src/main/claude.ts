@@ -1,12 +1,13 @@
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type {
   HarnessTaskStatus,
   SessionChangedFile,
   SessionCommit,
   SessionFileChangeEvent
 } from '../shared/types'
+import { discoverChildRepos, findRepoForCommit, getRepoIdentity } from './git'
 
 export interface ParsedClaudeTask {
   taskKey: string
@@ -447,7 +448,87 @@ export async function scanClaudeSessions(roots: string[]): Promise<ParsedClaudeS
   for (const key of [...scanCache.keys()]) {
     if (!seen.has(key)) scanCache.delete(key)
   }
-  return [...byId.values()].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+  const sessions = [...byId.values()].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+  await enrichSessionCommitRepos(sessions)
+  return sessions
+}
+
+function trimAtShellVar(pathValue: string): string {
+  const parts = pathValue.split('/')
+  const index = parts.findIndex((part) => part.includes('$'))
+  if (index < 0) return pathValue
+  return parts.slice(0, index).join('/') || '/'
+}
+
+export async function enrichSessionCommitRepos(sessions: ParsedClaudeSession[]): Promise<void> {
+  const originals = new Map<string, Awaited<ReturnType<typeof getRepoIdentity>>>()
+  const lookup = async (dir: string) => {
+    if (!dir) return null
+    if (!originals.has(dir)) originals.set(dir, await getRepoIdentity(dir))
+    return originals.get(dir) ?? null
+  }
+  const knownRoots = new Set<string>()
+  const commitRepoCache = new Map<string, Awaited<ReturnType<typeof getRepoIdentity>>>()
+  const remember = (identity: { root: string; name: string }) => {
+    knownRoots.add(identity.root)
+    return identity
+  }
+  const resolveByHash = async (hash: string, sessionCwd: string) => {
+    const cachedRepo = commitRepoCache.get(hash)
+    if (cachedRepo) return cachedRepo
+    const candidates = [...knownRoots]
+    if (sessionCwd) {
+      if (!originals.has(sessionCwd)) originals.set(sessionCwd, await getRepoIdentity(sessionCwd))
+      const cwdIdentity = originals.get(sessionCwd)
+      if (cwdIdentity) {
+        if (!candidates.includes(cwdIdentity.root)) candidates.push(cwdIdentity.root)
+      } else {
+        for (const root of await discoverChildRepos(sessionCwd)) {
+          if (!candidates.includes(root)) candidates.push(root)
+        }
+      }
+    }
+    const found = await findRepoForCommit(hash, candidates)
+    if (found) {
+      commitRepoCache.set(hash, found)
+      remember(found)
+    }
+    return found
+  }
+  for (const session of sessions) {
+    for (const commit of session.commits) {
+      if (commit.repoName) continue
+      let identity = await lookup(commit.repoPath)
+      if (!identity && commit.repoPath.includes('$')) {
+        const trimmed = trimAtShellVar(commit.repoPath)
+        if (trimmed !== commit.repoPath) identity = await lookup(trimmed)
+      }
+      if (!identity) identity = await lookup(session.cwd)
+      if (!identity) identity = await resolveByHash(commit.hash, session.cwd)
+      if (identity) {
+        remember(identity)
+        commit.repoRoot = identity.root
+        commit.repoName = identity.name
+      } else {
+        commit.repoName = '未知仓库'
+      }
+    }
+    const keptFiles: SessionChangedFile[] = []
+    for (const file of session.changedFiles) {
+      if (!file.path) continue
+      const insideKnown = [...knownRoots].some(
+        (root) => file.path === root || file.path.startsWith(`${root}/`)
+      )
+      if (insideKnown) continue
+      const identity = await lookup(dirname(file.path))
+      if (identity) {
+        remember(identity)
+        continue
+      }
+      keptFiles.push(file)
+    }
+    session.changedFiles = keptFiles
+  }
 }
 
 function capDiffText(diff: string): string {

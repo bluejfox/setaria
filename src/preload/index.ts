@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AcpEvent, HarnessConsoleApi, TerminalDataPayload, TerminalExitPayload } from '../shared/types'
+import type { AcpEvent, AppState, HarnessConsoleApi, TerminalDataPayload, TerminalExitPayload } from '../shared/types'
 
 function subscribe<T>(channel: string) {
   return (callback: (payload: T) => void): (() => void) => {
@@ -14,9 +14,13 @@ const api: HarnessConsoleApi = {
   rescan: () => ipcRenderer.invoke('state:rescan'),
   saveProject: (input) => ipcRenderer.invoke('project:save', input),
   removeProject: (id) => ipcRenderer.invoke('project:remove', id),
-  setTaskReview: (id, reviewStatus) => ipcRenderer.invoke('task:set-review', id, reviewStatus),
-  addManualTask: (input) => ipcRenderer.invoke('task:add', input),
+  createTask: (input) => ipcRenderer.invoke('task:create', input),
+  updateTask: (id, patch) => ipcRenderer.invoke('task:update', id, patch),
+  addTaskComment: (id, text) => ipcRenderer.invoke('task:comment', id, text),
+  updateTaskComment: (id, commentId, text) => ipcRenderer.invoke('task:comment-update', id, commentId, text),
+  deleteTaskComment: (id, commentId) => ipcRenderer.invoke('task:comment-delete', id, commentId),
   deleteTask: (id) => ipcRenderer.invoke('task:delete', id),
+  saveTaskColumns: (columns) => ipcRenderer.invoke('task:columns', columns),
   openPath: (path) => ipcRenderer.invoke('shell:open-path', path),
   showItemInFolder: (path) => ipcRenderer.invoke('shell:show-item', path),
   gitChanges: (repoPath) => ipcRenderer.invoke('git:changes', repoPath),
@@ -27,6 +31,9 @@ const api: HarnessConsoleApi = {
     ipcRenderer.invoke('git:file-commit-diff', repoPath, hash, filePath, fallbackCwd),
   sessionFileHistory: (sessionId, filePath) =>
     ipcRenderer.invoke('session:file-history', sessionId, filePath),
+  sessionArchive: (sessionId) => ipcRenderer.invoke('session:archive', sessionId),
+  sessionDelete: (sessionId) => ipcRenderer.invoke('session:delete', sessionId),
+  sessionRestore: (sessionId) => ipcRenderer.invoke('session:restore', sessionId),
 
   terminalStart: (input) => ipcRenderer.invoke('terminal:start', input),
   terminalList: () => ipcRenderer.invoke('terminal:list'),
@@ -37,6 +44,7 @@ const api: HarnessConsoleApi = {
   terminalBuffer: (id) => ipcRenderer.invoke('terminal:buffer', id),
   onTerminalData: subscribe<TerminalDataPayload>('terminal:data'),
   onTerminalExit: subscribe<TerminalExitPayload>('terminal:exit'),
+  onStateUpdated: subscribe<AppState>('state:updated'),
 
   acpStart: (input) => ipcRenderer.invoke('acp:start', input),
   acpPrompt: (tabId, text) => ipcRenderer.invoke('acp:prompt', tabId, text),

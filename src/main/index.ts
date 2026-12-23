@@ -1,9 +1,13 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { claudeProjectsRoots, extractFileChanges, scanClaudeSessions, type ParsedClaudeSession } from './claude'
 import { Store } from './store'
+import { LocalTaskSource, PLANNED_TASK_SOURCES, type TaskSourceProvider } from './taskSource'
+import { analyzeSession } from './sessionAnalysis'
+import { archiveSessionFiles, deleteSessionFiles, restoreArchivedSession } from './sessionFiles'
 import { TerminalManager } from './terminal'
 import { AcpManager } from './acp'
 import { getCommitDetail, getFileCommitDiff, getFileHistory, getGitChanges } from './git'
@@ -11,30 +15,34 @@ import type {
   AcpEvent,
   AcpStartInput,
   AppState,
-  ManualTaskInput,
+  ArchivedSessionRecord,
   Project,
   ProjectInput,
-  ReviewStatus,
   SessionInfo,
   SuggestedProject,
+  TaskColumn,
+  TaskCreateInput,
   TaskItem,
+  TaskUpdateInput,
   TerminalStartInput
 } from '../shared/types'
 
 let store: Store
+let taskSource: TaskSourceProvider
 let parsedSessions: ParsedClaudeSession[] = []
 let scannedAt = ''
 let claudeRoots: string[] = []
 let terminalManager: TerminalManager
 let acpManager: AcpManager
+let analysisRunning = false
+let analysisPending = 0
+let analysisDirty = false
 
 function broadcast(channel: string, payload: unknown): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.webContents.send(channel, payload)
   }
 }
-
-const REVIEW_STATUSES: ReviewStatus[] = ['unconfirmed', 'todo', 'in_progress', 'done', 'ignored']
 
 function normalizeRepoPath(input: string): string {
   let value = input.trim()
@@ -65,40 +73,112 @@ function matchProjectId(cwd: string, projects: Project[]): string | null {
 }
 
 function reconcileTasks(): void {
-  const now = new Date().toISOString()
+  taskSource.reassignProjects((cwd) => matchProjectId(cwd, store.projects))
+}
+
+function buildTaskStateBroadcast(): void {
+  broadcast('state:updated', buildState())
+}
+
+function monthStartIso(): string {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0).toISOString()
+}
+
+async function pendingAnalysisSessions(): Promise<Array<{ session: ParsedClaudeSession; fingerprint: string }>> {
+  const monthStart = monthStartIso()
+  const nowMs = Date.now()
+  const list: Array<{ session: ParsedClaudeSession; fingerprint: string }> = []
   for (const session of parsedSessions) {
-    const projectId = matchProjectId(session.cwd, store.projects)
-    for (const task of session.tasks) {
-      const id = `claude:${session.id}:${task.taskKey}`
-      const existing = store.tasks.find((item) => item.id === id)
-      const harnessFields = {
-        projectId,
-        source: 'claude' as const,
-        sessionId: session.id,
-        sessionTitle: session.title,
-        sessionCwd: session.cwd,
-        title: task.title,
-        description: task.description,
-        harnessStatus: task.status,
-        order: task.order,
-        manual: false,
-        updatedAt: task.updatedAt || session.updatedAt || now
-      }
-      if (existing) {
-        Object.assign(existing, harnessFields)
-      } else {
-        const created: TaskItem = {
-          id,
-          ...harnessFields,
-          reviewStatus: 'unconfirmed',
-          createdAt: task.createdAt || session.startedAt || now
-        }
-        store.tasks.push(created)
-      }
+    if ((session.updatedAt || session.startedAt || '') < monthStart) continue
+    if (!session.filePath) continue
+    let stat
+    try {
+      stat = await fs.stat(session.filePath)
+    } catch {
+      continue
     }
+    // 避开仍在写入中的会话，等它稳定下来后由下一次扫描触发
+    if (nowMs - stat.mtimeMs < 60_000) continue
+    const fingerprint = `${stat.mtimeMs}:${stat.size}`
+    const existing = store.sessionAnalyses[session.id]
+    // 成功分析且文件未变化时跳过；失败记录在下次重新扫描时重试
+    if (existing && existing.fingerprint === fingerprint && !existing.error) continue
+    list.push({ session, fingerprint })
   }
-  for (const task of store.tasks) {
-    if (task.sessionCwd) task.projectId = matchProjectId(task.sessionCwd, store.projects)
+  return list.sort((a, b) => (b.session.updatedAt || '').localeCompare(a.session.updatedAt || ''))
+}
+
+async function triggerSessionAnalysis(): Promise<void> {
+  if (analysisRunning) {
+    analysisDirty = true
+    return
+  }
+  let queue: Array<{ session: ParsedClaudeSession; fingerprint: string }> = []
+  try {
+    queue = await pendingAnalysisSessions()
+  } catch (error) {
+    console.warn('[analysis] 计算待分析队列失败:', error)
+  }
+  if (queue.length === 0) {
+    if (analysisPending !== 0 || analysisRunning) {
+      analysisPending = 0
+      broadcast('state:updated', buildState())
+    }
+    return
+  }
+  analysisRunning = true
+  analysisPending = queue.length
+  broadcast('state:updated', buildState())
+  try {
+    for (const item of queue) {
+      const { session, fingerprint } = item
+      analysisPending = Math.max(0, analysisPending - 1)
+      if (!parsedSessions.some((current) => current.id === session.id) || store.archivedSessions[session.id]) {
+        continue
+      }
+      const result = await analyzeSession(session)
+      const analyzedAt = new Date().toISOString()
+      if (result.ok) {
+        store.sessionAnalyses[session.id] = {
+          sessionId: session.id,
+          fingerprint,
+          analyzedAt,
+          summary: result.output.summary,
+          outcome: result.output.outcome,
+          tasks: result.output.tasks
+        }
+        taskSource.applySessionAnalysis({
+          sessionId: session.id,
+          sessionTitle: session.title,
+          sessionCwd: session.cwd,
+          projectId: matchProjectId(session.cwd, store.projects),
+          analyzedAt,
+          tasks: result.output.tasks
+        })
+      } else {
+        console.warn(`[analysis] 分析会话 ${session.id} 失败:`, result.error)
+        store.sessionAnalyses[session.id] = {
+          sessionId: session.id,
+          fingerprint,
+          analyzedAt,
+          summary: '',
+          outcome: 'unknown',
+          tasks: [],
+          error: result.error || '分析失败'
+        }
+      }
+      await store.save()
+      broadcast('state:updated', buildState())
+    }
+  } finally {
+    analysisRunning = false
+    analysisPending = 0
+    broadcast('state:updated', buildState())
+    if (analysisDirty) {
+      analysisDirty = false
+      void triggerSessionAnalysis()
+    }
   }
 }
 
@@ -108,11 +188,13 @@ async function rescanClaude(): Promise<void> {
   scannedAt = new Date().toISOString()
   reconcileTasks()
   await store.save()
+  void triggerSessionAnalysis()
 }
 
 function buildState(): AppState {
+  const tasks = taskSource.listTasks()
   const tasksBySession = new Map<string, TaskItem[]>()
-  for (const task of store.tasks) {
+  for (const task of tasks) {
     if (!task.sessionId) continue
     const list = tasksBySession.get(task.sessionId) ?? []
     list.push(task)
@@ -120,7 +202,8 @@ function buildState(): AppState {
   }
   const sessions: SessionInfo[] = parsedSessions
     .map((session) => {
-      const tasks = tasksBySession.get(session.id) ?? []
+      const sessionTasks = tasksBySession.get(session.id) ?? []
+      const analysis = store.sessionAnalyses[session.id]
       return {
         id: session.id,
         source: 'claude' as const,
@@ -137,18 +220,35 @@ function buildState(): AppState {
         updatedAt: session.updatedAt,
         filePath: session.filePath,
         changedFiles: session.changedFiles,
-        taskIds: tasks.map((task) => task.id),
-        taskTotal: tasks.length,
-        taskCompleted: tasks.filter((task) => task.harnessStatus === 'completed').length,
-        taskUnconfirmed: tasks.filter((task) => task.reviewStatus === 'unconfirmed').length,
-        taskOpen: tasks.filter((task) => task.reviewStatus === 'todo' || task.reviewStatus === 'in_progress').length
+        taskIds: sessionTasks.map((task) => task.id),
+        taskTotal: sessionTasks.length,
+        taskCompleted: sessionTasks.filter((task) => task.harnessStatus === 'completed').length,
+        taskUnconfirmed: sessionTasks.filter((task) => task.statusId === 'unconfirmed').length,
+        taskOpen: sessionTasks.filter(
+          (task) => task.statusId !== 'unconfirmed' && task.statusId !== 'done' && task.statusId !== 'cancelled'
+        ).length,
+        summary: analysis?.summary || undefined,
+        outcome: analysis?.outcome || undefined,
+        analysisAt: analysis?.analyzedAt || undefined,
+        analysisError: analysis?.error || undefined
       }
     })
     .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
-  const tasks = [...store.tasks].sort(
-    (a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '') || a.order - b.order
-  )
-  return { projects: store.projects, sessions, tasks, suggestedProjects: buildSuggestedProjects(sessions), scannedAt, claudeRoots }
+  return {
+    projects: store.projects,
+    sessions,
+    tasks: [...tasks].sort((a, b) => a.order - b.order || a.number - b.number),
+    taskColumns: taskSource.getColumns(),
+    taskSources: [taskSource.info, ...PLANNED_TASK_SOURCES],
+    suggestedProjects: buildSuggestedProjects(sessions),
+    archivedSessions: Object.values(store.archivedSessions).sort((a, b) =>
+      (b.archivedAt || '').localeCompare(a.archivedAt || '')
+    ),
+    scannedAt,
+    claudeRoots,
+    analysisPending,
+    analysisRunning
+  }
 }
 
 function buildSuggestedProjects(sessions: SessionInfo[]): SuggestedProject[] {
@@ -222,60 +322,50 @@ function registerIpc(): void {
     return buildState()
   })
 
+  ipcMain.handle('task:create', async (_event, input: TaskCreateInput): Promise<AppState> => {
+    taskSource.createTask(input)
+    await store.save()
+    return buildState()
+  })
+
+  ipcMain.handle('task:update', async (_event, id: string, patch: TaskUpdateInput): Promise<AppState> => {
+    taskSource.updateTask(id, patch)
+    await store.save()
+    return buildState()
+  })
+
+  ipcMain.handle('task:comment', async (_event, id: string, text: string): Promise<AppState> => {
+    taskSource.addComment(id, text)
+    await store.save()
+    return buildState()
+  })
+
   ipcMain.handle(
-    'task:set-review',
-    async (_event, id: string, reviewStatus: ReviewStatus): Promise<AppState> => {
-      if (!REVIEW_STATUSES.includes(reviewStatus)) throw new Error('无效的状态')
-      const task = store.tasks.find((item) => item.id === id)
-      if (!task) throw new Error('任务不存在')
-      const now = new Date().toISOString()
-      task.reviewStatus = reviewStatus
-      if (reviewStatus === 'todo' || reviewStatus === 'in_progress' || reviewStatus === 'done') {
-        task.confirmedAt = task.confirmedAt ?? now
-      }
-      if (reviewStatus === 'done') {
-        task.completedAt = now
-      } else {
-        task.completedAt = undefined
-      }
-      if (reviewStatus === 'ignored') task.confirmedAt = undefined
+    'task:comment-update',
+    async (_event, taskId: string, commentId: string, text: string): Promise<AppState> => {
+      taskSource.updateComment(taskId, commentId, text)
       await store.save()
       return buildState()
     }
   )
 
-  ipcMain.handle('task:add', async (_event, input: ManualTaskInput): Promise<AppState> => {
-    const title = (input.title ?? '').trim()
-    if (!title) throw new Error('任务标题不能为空')
-    const now = new Date().toISOString()
-    const project = input.projectId ? store.projects.find((item) => item.id === input.projectId) : undefined
-    const task: TaskItem = {
-      id: `manual:${randomUUID()}`,
-      projectId: project?.id ?? null,
-      source: 'manual',
-      sessionId: '',
-      sessionTitle: '手动添加',
-      sessionCwd: '',
-      title,
-      description: (input.description ?? '').trim(),
-      harnessStatus: 'unknown',
-      reviewStatus: 'todo',
-      order: 0,
-      manual: true,
-      createdAt: now,
-      updatedAt: now,
-      confirmedAt: now
+  ipcMain.handle(
+    'task:comment-delete',
+    async (_event, taskId: string, commentId: string): Promise<AppState> => {
+      taskSource.deleteComment(taskId, commentId)
+      await store.save()
+      return buildState()
     }
-    store.tasks.push(task)
+  )
+
+  ipcMain.handle('task:delete', async (_event, id: string): Promise<AppState> => {
+    taskSource.deleteTask(id)
     await store.save()
     return buildState()
   })
 
-  ipcMain.handle('task:delete', async (_event, id: string): Promise<AppState> => {
-    const task = store.tasks.find((item) => item.id === id)
-    if (!task) throw new Error('任务不存在')
-    if (!task.manual) throw new Error('只能删除手动添加的任务')
-    store.tasks = store.tasks.filter((item) => item.id !== id)
+  ipcMain.handle('task:columns', async (_event, columns: TaskColumn[]): Promise<AppState> => {
+    taskSource.saveColumns(columns)
     await store.save()
     return buildState()
   })
@@ -309,6 +399,69 @@ function registerIpc(): void {
     } catch (error) {
       return { ok: false, events: [], error: error instanceof Error ? error.message : String(error) }
     }
+  })
+
+  ipcMain.handle('session:archive', async (_event, sessionId: string): Promise<AppState> => {
+    const session = parsedSessions.find((item) => item.id === sessionId)
+    if (!session) throw new Error('会话不存在')
+    const archiveDir = join(app.getPath('userData'), 'session-archives')
+    const info = await archiveSessionFiles(sessionId, session.filePath, archiveDir)
+    const sessionTasks = taskSource.listTasks().filter((task) => task.sessionId === sessionId)
+    const analysis = store.sessionAnalyses[sessionId]
+    const record: ArchivedSessionRecord = {
+      sessionId,
+      title: session.title,
+      cwd: session.cwd,
+      archivedAt: new Date().toISOString(),
+      archiveFile: info.archiveFile,
+      entries: info.entries,
+      originalSize: info.originalSize,
+      archiveSize: info.archiveSize,
+      summary: analysis?.summary || undefined,
+      outcome: analysis?.outcome || undefined,
+      taskCount: sessionTasks.length,
+      completedTaskCount: sessionTasks.filter((task) => task.statusId === 'done').length
+    }
+    store.archivedSessions[sessionId] = record
+    parsedSessions = parsedSessions.filter((item) => item.id !== sessionId)
+    scannedAt = new Date().toISOString()
+    await store.save()
+    return buildState()
+  })
+
+  ipcMain.handle('session:delete', async (_event, sessionId: string): Promise<AppState> => {
+    const session = parsedSessions.find((item) => item.id === sessionId)
+    const archived = store.archivedSessions[sessionId]
+    if (session) {
+      await deleteSessionFiles(sessionId, session.filePath)
+      parsedSessions = parsedSessions.filter((item) => item.id !== sessionId)
+    } else if (archived) {
+      await fs.rm(archived.archiveFile, { force: true })
+      delete store.archivedSessions[sessionId]
+    } else {
+      throw new Error('会话不存在')
+    }
+    for (const task of [...taskSource.listTasks()].filter((item) => item.sessionId === sessionId)) {
+      try {
+        taskSource.deleteTask(task.id)
+      } catch {
+        // 忽略单个任务删除失败
+      }
+    }
+    delete store.sessionAnalyses[sessionId]
+    scannedAt = new Date().toISOString()
+    await store.save()
+    buildTaskStateBroadcast()
+    return buildState()
+  })
+
+  ipcMain.handle('session:restore', async (_event, sessionId: string): Promise<AppState> => {
+    const record = store.archivedSessions[sessionId]
+    if (!record) throw new Error('归档记录不存在')
+    await restoreArchivedSession(record)
+    delete store.archivedSessions[sessionId]
+    await rescanClaude()
+    return buildState()
   })
 
   ipcMain.handle('terminal:start', async (_event, input: TerminalStartInput) => terminalManager.start(input))
@@ -372,6 +525,7 @@ app.setName('Setaria Harness')
 app.whenReady().then(async () => {
   store = new Store(join(app.getPath('userData'), 'data.json'))
   await store.load()
+  taskSource = new LocalTaskSource(store)
   terminalManager = new TerminalManager(broadcast as any)
   acpManager = new AcpManager((event: AcpEvent) => broadcast('acp:event', event))
   registerIpc()

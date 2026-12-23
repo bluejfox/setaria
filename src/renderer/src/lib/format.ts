@@ -1,14 +1,4 @@
-import type { HarnessSource, HarnessTaskStatus, ReviewStatus } from '@shared/types'
-
-export const REVIEW_META: Record<ReviewStatus, { label: string; text: string; dot: string; badge: string }> = {
-  unconfirmed: { label: '待确认', text: 'text-warn', dot: 'bg-warn', badge: 'bg-warn/12 text-warn' },
-  todo: { label: '待办', text: 'text-muted', dot: 'bg-faint', badge: 'bg-panel2 text-muted' },
-  in_progress: { label: '进行中', text: 'text-info', dot: 'bg-info', badge: 'bg-info/12 text-info' },
-  done: { label: '已完成', text: 'text-ok', dot: 'bg-ok', badge: 'bg-ok/12 text-ok' },
-  ignored: { label: '已忽略', text: 'text-faint', dot: 'bg-faint', badge: 'bg-panel2 text-faint' }
-}
-
-export const REVIEW_ORDER: ReviewStatus[] = ['unconfirmed', 'todo', 'in_progress', 'done', 'ignored']
+import type { HarnessSource, HarnessTaskStatus } from '@shared/types'
 
 export const HARNESS_STATUS_LABEL: Record<HarnessTaskStatus, string> = {
   pending: '未开始',
@@ -21,10 +11,6 @@ export const SOURCE_LABEL: Record<HarnessSource, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   manual: '手动'
-}
-
-export function isActiveReview(status: ReviewStatus): boolean {
-  return status === 'unconfirmed' || status === 'todo' || status === 'in_progress'
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -67,4 +53,16 @@ export function relativeTo(path: string, base: string): string {
   if (path === root) return path
   if (path.startsWith(`${root}/`)) return path.slice(root.length + 1)
   return path
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let value = bytes
+  let index = 0
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024
+    index++
+  }
+  return `${value >= 100 || index === 0 ? Math.round(value) : value.toFixed(1)} ${units[index]}`
 }

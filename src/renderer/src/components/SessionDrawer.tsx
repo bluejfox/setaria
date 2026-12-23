@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react'
 import {
+  Archive,
   ChevronDown,
   ChevronRight,
   FileText,
+  Folder,
   FolderOpen,
   GitCommitHorizontal,
   Loader2,
   MessageSquare,
   SquareTerminal,
+  Trash2,
   X
 } from 'lucide-react'
 import type { SessionCommit, SessionFileChangeEvent } from '@shared/types'
@@ -15,6 +18,7 @@ import { useAppStore, projectById } from '@/store'
 import { TaskRow } from '@/components/TaskRow'
 import { DiffLines } from '@/components/DiffView'
 import { formatDateTime, formatTime, relativeTo, shortModel } from '@/lib/format'
+import { isClosedStatus } from '@/lib/task'
 
 const BTN =
   'inline-flex h-7 items-center gap-1.5 rounded-md border border-line px-2.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink'
@@ -31,13 +35,17 @@ export function SessionDrawer() {
   const state = useAppStore((s) => s.state)
   const openTerminalTab = useAppStore((s) => s.openTerminalTab)
   const openAcpTab = useAppStore((s) => s.openAcpTab)
+  const archiveSession = useAppStore((s) => s.archiveSession)
+  const deleteSession = useAppStore((s) => s.deleteSession)
   const notify = useAppStore((s) => s.notify)
   const [expandedFile, setExpandedFile] = useState<string | null>(null)
   const [fileEvents, setFileEvents] = useState<Record<string, FileEventsState>>({})
+  const [collapsedRepos, setCollapsedRepos] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
     setExpandedFile(null)
     setFileEvents({})
+    setCollapsedRepos({})
   }, [sessionId])
 
   if (!sessionId || !state) return null
@@ -49,6 +57,20 @@ export function SessionDrawer() {
     .sort((a, b) => a.order - b.order)
   const changedFiles = session.changedFiles ?? []
   const commits = session.commits ?? []
+  const commitGroups: Array<{ name: string; commits: SessionCommit[]; roots: string[] }> = []
+  const groupByRepo = new Map<string, { name: string; commits: SessionCommit[]; roots: string[] }>()
+  for (const commit of commits) {
+    const name = commit.repoName || '未知仓库'
+    let group = groupByRepo.get(name)
+    if (!group) {
+      group = { name, commits: [], roots: [] }
+      groupByRepo.set(name, group)
+      commitGroups.push(group)
+    }
+    group.commits.push(commit)
+    const root = commit.repoRoot || commit.repoPath
+    if (root && !group.roots.includes(root)) group.roots.push(root)
+  }
   const branches = session.branches ?? []
   const branchLabel = branches.length > 0 ? branches.join(' → ') : session.gitBranch || '未记录'
 
@@ -105,6 +127,31 @@ export function SessionDrawer() {
     closeSession()
   }
 
+  const sessionTasks = state.tasks.filter((task) => task.sessionId === session.id)
+  const unfinishedTasks = sessionTasks.filter((task) => !isClosedStatus(task.statusId)).length
+
+  const handleArchive = async () => {
+    const allDone = sessionTasks.length > 0 && unfinishedTasks === 0
+    const message = allDone
+      ? `该会话的任务已全部完成，归档会话？\n将压缩会话日志并从 Claude Code 会话目录移出以节省磁盘空间（可在「会话 → 已归档」中恢复）。`
+      : sessionTasks.length === 0
+        ? `归档该会话？\n将压缩会话日志并从 Claude Code 会话目录移出以节省磁盘空间（可在「会话 → 已归档」中恢复）。`
+        : `该会话还有 ${unfinishedTasks} 个未完成任务，仍要归档吗？\n将压缩会话日志并从 Claude Code 会话目录移出（可在「会话 → 已归档」中恢复）。`
+    if (!window.confirm(message)) return
+    await archiveSession(session.id)
+  }
+
+  const handleDelete = async () => {
+    if (
+      !window.confirm(
+        `物理删除会话「${session.title}」？\n将从磁盘永久删除会话日志、文件历史备份、文件历史与提取的任务，无法恢复。`
+      )
+    ) {
+      return
+    }
+    await deleteSession(session.id)
+  }
+
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-black/50" onClick={closeSession}>
       <aside
@@ -151,6 +198,18 @@ export function SessionDrawer() {
               <MessageSquare size={13} />
               Chat 续跑
             </button>
+            <button className={BTN} onClick={() => void handleArchive()} title="压缩并移出会话目录以节省磁盘空间">
+              <Archive size={13} />
+              归档
+            </button>
+            <button
+              className={`${BTN} hover:border-bad/40 hover:text-bad`}
+              onClick={() => void handleDelete()}
+              title="从磁盘物理删除该会话"
+            >
+              <Trash2 size={13} />
+              删除
+            </button>
           </div>
 
           <div className="mt-5">
@@ -158,6 +217,28 @@ export function SessionDrawer() {
             <pre className="selectable max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-frame/70 p-3 text-[12.5px] leading-5 text-muted">
               {session.firstPrompt || '（无文本形式的用户请求）'}
             </pre>
+          </div>
+
+          <div className="mt-5">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">会话总结</span>
+              {session.analysisAt && (
+                <span className="text-[11px] text-faint">分析于 {formatTime(session.analysisAt)}</span>
+              )}
+            </div>
+            {session.summary ? (
+              <div className="selectable whitespace-pre-wrap break-words rounded-lg border border-line bg-frame/60 p-3 text-[12.5px] leading-5 text-muted">
+                {session.summary}
+              </div>
+            ) : session.analysisError ? (
+              <div className="rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-[12px] text-bad">
+                分析失败：{session.analysisError}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-line px-3 py-3 text-[12px] text-faint">
+                尚未分析该会话（本月会话会自动分析）
+              </div>
+            )}
           </div>
 
           <div className="mt-5">
@@ -175,13 +256,44 @@ export function SessionDrawer() {
               </div>
             ) : (
               <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
-                {commits.map((commit) => (
-                  <CommitRow
-                    key={`${commit.hash}-${commit.committedAt}`}
-                    commit={commit}
-                    sessionCwd={session.cwd}
-                  />
-                ))}
+                {commitGroups.map((group) => {
+                  const collapsed = !!collapsedRepos[group.name]
+                  return (
+                    <div key={group.name}>
+                      <button
+                        className="flex w-full items-center gap-1.5 bg-frame/50 px-3 py-2 text-left transition-colors hover:bg-hover/40"
+                        title={group.roots.join('\n')}
+                        onClick={() =>
+                          setCollapsedRepos((prev) => ({ ...prev, [group.name]: !prev[group.name] }))
+                        }
+                      >
+                        {collapsed ? (
+                          <ChevronRight size={11} className="shrink-0 text-faint" />
+                        ) : (
+                          <ChevronDown size={11} className="shrink-0 text-faint" />
+                        )}
+                        <Folder size={12} strokeWidth={1.8} className="shrink-0 text-faint" />
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] font-semibold text-muted">
+                          {group.name}
+                        </span>
+                        <span className="shrink-0 text-[10.5px] tabular-nums text-faint">
+                          {group.commits.length} 个提交
+                        </span>
+                      </button>
+                      {!collapsed && (
+                        <div className="divide-y divide-line border-t border-line">
+                          {group.commits.map((commit) => (
+                            <CommitRow
+                              key={`${commit.repoPath}-${commit.hash}-${commit.committedAt}`}
+                              commit={commit}
+                              sessionCwd={session.cwd}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
             )}
           </div>
@@ -197,7 +309,7 @@ export function SessionDrawer() {
             </div>
             {changedFiles.length === 0 ? (
               <div className="rounded-lg border border-line px-3 py-4 text-center text-[12px] text-faint">
-                该会话没有记录文件改动
+                该会话没有记录非 Git 仓库的文件改动
               </div>
             ) : (
               <div className="max-h-96 divide-y divide-line overflow-y-auto rounded-lg border border-line bg-panel">
@@ -358,7 +470,11 @@ function CommitRow({ commit, sessionCwd }: { commit: SessionCommit; sessionCwd: 
     if (next && !detail) {
       setDetail({ loading: true })
       try {
-        const result = await window.api.gitCommitDetail(commit.repoPath, commit.hash, sessionCwd)
+        const result = await window.api.gitCommitDetail(
+        commit.repoRoot || commit.repoPath,
+        commit.hash,
+        sessionCwd
+      )
         setDetail(
           result.ok
             ? { loading: false, files: result.files }
@@ -379,7 +495,12 @@ function CommitRow({ commit, sessionCwd }: { commit: SessionCommit; sessionCwd: 
     if (fileDiffs[filePath]) return
     setFileDiffs((prev) => ({ ...prev, [filePath]: { loading: true } }))
     try {
-      const res = await window.api.gitFileCommitDiff(commit.repoPath, commit.hash, filePath, sessionCwd)
+      const res = await window.api.gitFileCommitDiff(
+        commit.repoRoot || commit.repoPath,
+        commit.hash,
+        filePath,
+        sessionCwd
+      )
       setFileDiffs((prev) => ({
         ...prev,
         [filePath]: res.ok

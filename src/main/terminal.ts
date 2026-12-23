@@ -31,7 +31,11 @@ export class TerminalManager {
       throw new Error('工作目录不存在')
     }
     const tools = await resolveShellTools()
-    const args = input.resumeSessionId ? ['--resume', input.resumeSessionId] : []
+    const args = input.resumeSessionId
+      ? ['--resume', input.resumeSessionId]
+      : input.initialPrompt
+        ? [input.initialPrompt]
+        : []
     const projectName = basename(cwd) || cwd
     const title =
       input.title || (input.resumeSessionId ? `Claude Code · 续跑 ${projectName}` : `Claude Code · ${projectName}`)

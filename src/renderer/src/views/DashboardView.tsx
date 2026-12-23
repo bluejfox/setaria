@@ -2,20 +2,21 @@ import { useState } from 'react'
 import { Folder, Plus } from 'lucide-react'
 import { useAppStore } from '@/store'
 import { SessionList } from '@/components/SessionList'
-import { formatTime, isActiveReview } from '@/lib/format'
+import { formatTime } from '@/lib/format'
+import { isClosedStatus } from '@/lib/task'
 
 export function DashboardView({ onNewProject }: { onNewProject: () => void }) {
   const state = useAppStore((s) => s.state)
   const setView = useAppStore((s) => s.setView)
-  const openTaskTab = useAppStore((s) => s.openTaskTab)
+  const openTaskFilter = useAppStore((s) => s.openTaskFilter)
   const saveProject = useAppStore((s) => s.saveProject)
   const [adding, setAdding] = useState<string | null>(null)
   if (!state) return null
 
   const { projects, tasks, sessions, suggestedProjects } = state
-  const unconfirmed = tasks.filter((task) => task.reviewStatus === 'unconfirmed').length
-  const open = tasks.filter((task) => task.reviewStatus === 'todo' || task.reviewStatus === 'in_progress').length
-  const done = tasks.filter((task) => task.reviewStatus === 'done').length
+  const unconfirmed = tasks.filter((task) => task.statusId === 'unconfirmed').length
+  const open = tasks.filter((task) => task.statusId !== 'unconfirmed' && !isClosedStatus(task.statusId)).length
+  const done = tasks.filter((task) => task.statusId === 'done').length
   const recentSessions = sessions.slice(0, 6)
 
   const addSuggestion = async (cwd: string, name: string) => {
@@ -40,7 +41,7 @@ export function DashboardView({ onNewProject }: { onNewProject: () => void }) {
           label="待确认任务"
           value={unconfirmed}
           dot="bg-warn"
-          onClick={() => openTaskTab('unconfirmed')}
+          onClick={() => openTaskFilter('unconfirmed')}
           title="查看待确认任务"
         />
         <Metric label="未完成任务" value={open} dot="bg-info" />
@@ -107,18 +108,18 @@ export function DashboardView({ onNewProject }: { onNewProject: () => void }) {
           <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3">
             {projects.map((project) => {
               const projectTasks = tasks.filter((task) => task.projectId === project.id)
-              const total = projectTasks.filter((task) => task.reviewStatus !== 'ignored').length
-              const projectDone = projectTasks.filter((task) => task.reviewStatus === 'done').length
-              const projectUnconfirmed = projectTasks.filter((task) => task.reviewStatus === 'unconfirmed').length
+              const total = projectTasks.filter((task) => task.statusId !== 'cancelled').length
+              const projectDone = projectTasks.filter((task) => task.statusId === 'done').length
+              const projectUnconfirmed = projectTasks.filter((task) => task.statusId === 'unconfirmed').length
               const projectOpen = projectTasks.filter(
-                (task) => isActiveReview(task.reviewStatus) && task.reviewStatus !== 'unconfirmed'
+                (task) => task.statusId !== 'unconfirmed' && !isClosedStatus(task.statusId)
               ).length
               const projectSessions = sessions.filter((session) => session.projectId === project.id).length
               const percent = total > 0 ? Math.round((projectDone / total) * 100) : 0
               return (
                 <button
                   key={project.id}
-                  onClick={() => setView('project', project.id)}
+                  onClick={() => setView('tasks', project.id)}
                   className="flex flex-col rounded-lg border border-line bg-panel p-3.5 text-left transition-colors hover:border-line-strong hover:bg-panel2/40"
                 >
                   <div className="flex items-center gap-2">

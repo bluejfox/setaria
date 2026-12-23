@@ -1,86 +1,52 @@
-import { Check, CircleCheck, Play, Trash2, X } from 'lucide-react'
 import type { TaskItem } from '@shared/types'
 import { projectById, useAppStore } from '@/store'
-import { HARNESS_STATUS_LABEL, REVIEW_META, REVIEW_ORDER, SOURCE_LABEL, formatTime } from '@/lib/format'
-
-const ACTION =
-  'inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium transition-colors'
+import { HARNESS_STATUS_LABEL, formatTime } from '@/lib/format'
+import { columnStyle, dueMeta, isClosedStatus, priorityMeta } from '@/lib/task'
+import { EditableTaskTitle } from './EditableTaskTitle'
 
 export function TaskRow({ task, showProject = true }: { task: TaskItem; showProject?: boolean }) {
-  const projects = useAppStore((s) => s.state?.projects ?? [])
-  const setTaskReview = useAppStore((s) => s.setTaskReview)
-  const deleteTask = useAppStore((s) => s.deleteTask)
+  const state = useAppStore((s) => s.state)
+  const updateTask = useAppStore((s) => s.updateTask)
+  const openTask = useAppStore((s) => s.openTask)
   const openSession = useAppStore((s) => s.openSession)
 
-  const project = projectById(projects, task.projectId)
-  const meta = REVIEW_META[task.reviewStatus]
+  if (!state) return null
+  const project = projectById(state.projects, task.projectId)
+  const style = columnStyle(state.taskColumns, task.statusId)
+  const due = dueMeta(task.dueDate, isClosedStatus(task.statusId))
+  const priority = priorityMeta(task.priority)
 
   return (
     <div className="group flex items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover/40">
       <select
-        value={task.reviewStatus}
-        onChange={(event) => void setTaskReview(task.id, event.target.value as TaskItem['reviewStatus'])}
-        className={`mt-px h-6 shrink-0 cursor-pointer appearance-none rounded-md px-1.5 text-[11.5px] font-medium outline-none transition-colors hover:bg-hover ${meta.text}`}
-        title="人工确认状态"
+        value={task.statusId}
+        onChange={(event) => void updateTask(task.id, { statusId: event.target.value })}
+        className={`mt-px h-6 shrink-0 cursor-pointer appearance-none rounded-md px-1.5 text-[11.5px] font-medium outline-none transition-colors hover:bg-hover ${style.text}`}
+        title="状态"
       >
-        {REVIEW_ORDER.map((status) => (
-          <option key={status} value={status} className="bg-panel2 text-ink">
-            {REVIEW_META[status].label}
+        {state.taskColumns.map((column) => (
+          <option key={column.id} value={column.id} className="bg-panel2 text-ink">
+            {column.name}
           </option>
         ))}
       </select>
 
       <div className="min-w-0 flex-1">
         <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1 text-[13px] font-medium leading-5 text-ink">{task.title}</div>
-          <div className="flex shrink-0 items-center gap-1">
-            {task.reviewStatus === 'unconfirmed' && (
-              <>
-                <button
-                  className={`${ACTION} bg-primary text-primary-fg hover:opacity-90`}
-                  onClick={() => void setTaskReview(task.id, 'todo')}
-                >
-                  <Check size={12} />
-                  确认
-                </button>
-                <button
-                  className={`${ACTION} text-faint hover:bg-hover hover:text-ink`}
-                  onClick={() => void setTaskReview(task.id, 'ignored')}
-                >
-                  <X size={12} />
-                  忽略
-                </button>
-              </>
+          <div
+            className="flex min-w-0 flex-1 cursor-pointer items-center text-left text-[13px] font-medium leading-5 text-ink transition-colors hover:text-link"
+            onClick={() => openTask(task.id)}
+          >
+            <span className="mr-1.5 shrink-0 font-mono text-[11px] font-normal text-faint">#{task.number}</span>
+            <EditableTaskTitle task={task} className="flex-1" />
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {priority && (
+              <span className={`rounded border px-1.5 py-px text-[10px] font-semibold ${priority.cls}`}>
+                {priority.label}
+              </span>
             )}
-            {task.reviewStatus === 'todo' && (
-              <button
-                className={`${ACTION} border border-line text-muted hover:bg-hover hover:text-ink`}
-                onClick={() => void setTaskReview(task.id, 'in_progress')}
-              >
-                <Play size={12} />
-                开始
-              </button>
-            )}
-            {task.reviewStatus === 'in_progress' && (
-              <button
-                className={`${ACTION} bg-primary text-primary-fg hover:opacity-90`}
-                onClick={() => void setTaskReview(task.id, 'done')}
-              >
-                <CircleCheck size={12} />
-                完成
-              </button>
-            )}
-            {task.manual && (
-              <button
-                className="rounded-md p-1 text-faint opacity-0 transition-colors hover:bg-hover hover:text-bad group-hover:opacity-100"
-                title="删除手动任务"
-                onClick={() => {
-                  if (window.confirm(`删除任务「${task.title}」？`)) void deleteTask(task.id)
-                }}
-              >
-                <Trash2 size={13} />
-              </button>
-            )}
+            {due && <span className={`text-[11px] tabular-nums ${due.cls}`}>{due.label}</span>}
           </div>
         </div>
 
@@ -95,12 +61,17 @@ export function TaskRow({ task, showProject = true }: { task: TaskItem; showProj
               <span>·</span>
             </>
           )}
-          <span>{SOURCE_LABEL[task.source]}</span>
-          {!task.manual && task.sessionTitle && (
+          {task.tags.map((tag) => (
+            <span key={tag} className="rounded bg-panel2 px-1.5 py-px text-muted">
+              {tag}
+            </span>
+          ))}
+          <span>{task.origin === 'manual' ? '手动' : 'Claude Code'}</span>
+          {task.origin === 'session' && task.sessionTitle && (
             <>
               <span>·</span>
               <button
-                className="max-w-[220px] truncate transition-colors hover:text-link"
+                className="max-w-[200px] truncate transition-colors hover:text-link"
                 onClick={() => openSession(task.sessionId)}
                 title={`会话：${task.sessionTitle}`}
               >
@@ -108,11 +79,11 @@ export function TaskRow({ task, showProject = true }: { task: TaskItem; showProj
               </button>
             </>
           )}
-          {task.source !== 'manual' && (
+          {task.origin === 'session' && (
             <>
               <span>·</span>
               <span className={task.harnessStatus === 'completed' ? 'text-ok/80' : ''}>
-                {SOURCE_LABEL[task.source]} 自报 {HARNESS_STATUS_LABEL[task.harnessStatus]}
+                自报 {HARNESS_STATUS_LABEL[task.harnessStatus]}
               </span>
             </>
           )}

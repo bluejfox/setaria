@@ -4,19 +4,21 @@ import type { Project } from '@shared/types'
 import { projectById, useAppStore, type View } from '@/store'
 import { Sidebar } from '@/components/Sidebar'
 import { SessionDrawer } from '@/components/SessionDrawer'
+import { TaskDetailDrawer } from '@/components/TaskDetailDrawer'
 import { WorkspaceTabBar } from '@/components/WorkspaceTabBar'
 import { SessionPane } from '@/components/SessionPane'
 import { ProjectDialog, TaskDialog } from '@/components/Dialogs'
 import { DashboardView } from '@/views/DashboardView'
-import { TasksView } from '@/views/TasksView'
 import { SessionsView } from '@/views/SessionsView'
 import { ProjectView } from '@/views/ProjectView'
 import { formatTime } from '@/lib/format'
 
-const VIEW_TITLE: Record<Exclude<View, 'project'>, string> = {
+const VIEW_TITLE: Record<View, string> = {
   dashboard: '总览',
   tasks: '任务',
-  sessions: '会话'
+  sessions: '会话',
+  project: '项目',
+  unassigned: '未归类会话'
 }
 
 export default function App() {
@@ -24,8 +26,10 @@ export default function App() {
   const loading = useAppStore((s) => s.loading)
   const scanning = useAppStore((s) => s.scanning)
   const view = useAppStore((s) => s.view)
+  const viewNonce = useAppStore((s) => s.viewNonce)
   const projectId = useAppStore((s) => s.projectId)
   const sessionId = useAppStore((s) => s.sessionId)
+  const selectedTaskId = useAppStore((s) => s.selectedTaskId)
   const toast = useAppStore((s) => s.toast)
   const init = useAppStore((s) => s.init)
   const rescan = useAppStore((s) => s.rescan)
@@ -52,22 +56,22 @@ export default function App() {
 
   const project = projectById(state.projects, projectId)
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
+  const projectScoped = view === 'tasks' || view === 'sessions' || view === 'project'
   const title = activeTab
     ? activeTab.title
-    : view === 'project'
-      ? (project?.name ?? '项目')
+    : projectScoped && project
+      ? project.name
       : VIEW_TITLE[view]
-  const unconfirmed = state.tasks.filter((task) => task.reviewStatus === 'unconfirmed').length
 
   const subtitle = activeTab
     ? `${{ terminal: '终端', acp: '对话', changes: '改动' }[activeTab.kind]} · ${activeTab.cwd}`
     : view === 'dashboard'
       ? `${state.projects.length} 个项目 · ${state.sessions.length} 个会话 · ${formatTime(state.scannedAt)} 扫描`
-      : view === 'tasks'
-        ? `${unconfirmed} 个待确认 · 共 ${state.tasks.length} 个任务`
-        : view === 'sessions'
-          ? `共 ${state.sessions.length} 个会话`
-          : (project?.repoPaths[0] ?? '未配置仓库路径')
+      : view === 'unassigned'
+        ? `${state.sessions.filter((session) => !session.projectId).length} 个未归类会话`
+        : projectScoped
+          ? (project?.repoPaths[0] ?? '未配置仓库路径')
+          : '未配置仓库路径'
 
   const startNewChat = () => {
     const target = projectById(state.projects, projectId)
@@ -126,12 +130,13 @@ export default function App() {
             <SessionPane />
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto">
+          <div key={`${view}:${projectId ?? ''}:${viewNonce}`} className="flex-1 overflow-y-auto">
             {view === 'dashboard' && <DashboardView onNewProject={() => setProjectDialog({})} />}
-            {view === 'tasks' && <TasksView />}
-            {view === 'sessions' && <SessionsView />}
-            {view === 'project' && (
+            {view === 'unassigned' && <SessionsView unassignedOnly />}
+            {projectScoped && (
               <ProjectView
+                key={`${view}:${projectId ?? 'none'}:${viewNonce}`}
+                initialTab={view === 'sessions' ? 'sessions' : 'all'}
                 onEditProject={(editing) => setProjectDialog({ project: editing })}
                 onNewTask={() => setTaskDialog(true)}
               />
@@ -141,6 +146,7 @@ export default function App() {
       </main>
 
       {sessionId && <SessionDrawer />}
+      {selectedTaskId && <TaskDetailDrawer />}
       {projectDialog && (
         <ProjectDialog project={projectDialog.project} onClose={() => setProjectDialog(null)} />
       )}
