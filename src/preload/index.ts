@@ -13,6 +13,7 @@ const api: HarnessConsoleApi = {
   getState: () => ipcRenderer.invoke('state:get'),
   rescan: () => ipcRenderer.invoke('state:rescan'),
   saveProject: (input) => ipcRenderer.invoke('project:save', input),
+  pickLocalDirectory: () => ipcRenderer.invoke('project:pick-directory'),
   removeProject: (id) => ipcRenderer.invoke('project:remove', id),
   createTask: (input) => ipcRenderer.invoke('task:create', input),
   updateTask: (id, patch) => ipcRenderer.invoke('task:update', id, patch),

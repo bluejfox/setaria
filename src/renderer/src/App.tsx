@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Plus, RefreshCw } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, Plus, RefreshCw } from 'lucide-react'
 import type { Project } from '@shared/types'
 import { projectById, useAppStore, type View } from '@/store'
 import { Sidebar } from '@/components/Sidebar'
@@ -27,6 +27,9 @@ export default function App() {
   const scanning = useAppStore((s) => s.scanning)
   const view = useAppStore((s) => s.view)
   const viewNonce = useAppStore((s) => s.viewNonce)
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed)
+  const sidebarWidth = useAppStore((s) => s.sidebarWidth)
+  const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed)
   const projectId = useAppStore((s) => s.projectId)
   const sessionId = useAppStore((s) => s.sessionId)
   const selectedTaskId = useAppStore((s) => s.selectedTaskId)
@@ -87,63 +90,85 @@ export default function App() {
     void openAcpTab({ cwd, title: `Claude Code · ${target.name}`, projectId: target.id })
   }
 
+  const brandWidth = sidebarCollapsed ? 140 : 44 + sidebarWidth + 6
+
   return (
-    <div className="flex h-full overflow-hidden bg-bg text-ink">
-      <Sidebar onNewProject={() => setProjectDialog({})} />
-
-      <main className="flex min-w-0 flex-1 flex-col">
-        <header className="drag flex h-12 shrink-0 items-center justify-between border-b border-line bg-bg px-5">
-          <div className="flex min-w-0 items-center gap-2">
-            <h1 className="shrink-0 text-[13px] font-medium text-ink">{title}</h1>
-            <span className="truncate font-mono text-[11px] text-faint">{subtitle}</span>
-          </div>
-          <div className="no-drag flex shrink-0 items-center gap-1.5">
-            <button
-              className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
-              disabled={scanning}
-              onClick={() => void rescan()}
-            >
-              <RefreshCw size={13} className={scanning ? 'animate-spin' : ''} />
-              {scanning ? '扫描中…' : '重新扫描'}
-            </button>
-            <button
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line px-2.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
-              onClick={() => setProjectDialog({})}
-            >
-              <Plus size={12} />
-              新建项目
-            </button>
-            <button
-              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[12px] font-medium text-primary-fg transition-opacity hover:opacity-90"
-              onClick={() => setTaskDialog(true)}
-            >
-              <Plus size={12} />
-              新建任务
-            </button>
-          </div>
-        </header>
-
-        <WorkspaceTabBar onNewChat={startNewChat} />
-
-        {activeTab ? (
-          <div className="min-h-0 flex-1">
-            <SessionPane />
-          </div>
-        ) : (
-          <div key={`${view}:${projectId ?? ''}:${viewNonce}`} className="flex-1 overflow-y-auto">
-            {view === 'dashboard' && <DashboardView onNewProject={() => setProjectDialog({})} />}
-            {view === 'unassigned' && <SessionsView unassignedOnly />}
-            {projectScoped && (
-              <ProjectView
-                key={`${view}:${projectId ?? 'none'}:${viewNonce}`}
-                initialTab={view === 'sessions' ? 'sessions' : 'all'}
-                onEditProject={(editing) => setProjectDialog({ project: editing })}
-                onNewTask={() => setTaskDialog(true)}
-              />
+    <div className="flex h-full flex-col overflow-hidden bg-bg text-ink">
+      <header className="drag flex h-12 shrink-0 items-center border-b border-line bg-bg">
+        <div
+          className="no-drag flex shrink-0 items-center whitespace-nowrap"
+          style={{ width: brandWidth }}
+        >
+          <span className="w-[74px] shrink-0" />
+          <span className="pl-[10px] text-[12px] font-semibold tracking-tight text-muted">Setaria</span>
+          <button
+            className="ml-1.5 flex h-6 w-6 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-ink"
+            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            title={sidebarCollapsed ? '展开项目列表' : '收起项目列表'}
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen size={14} strokeWidth={1.8} />
+            ) : (
+              <PanelLeftClose size={14} strokeWidth={1.8} />
             )}
-          </div>
-        )}
-      </main>
+          </button>
+        </div>
+        <div className="flex min-w-0 flex-1 items-center gap-2 px-5">
+          <h1 className="shrink-0 text-[13px] font-medium text-ink">{title}</h1>
+          <span className="truncate font-mono text-[11px] text-faint">{subtitle}</span>
+        </div>
+        <div className="no-drag flex shrink-0 items-center gap-1.5 px-5">
+          <button
+            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
+            disabled={scanning}
+            onClick={() => void rescan()}
+          >
+            <RefreshCw size={13} className={scanning ? 'animate-spin' : ''} />
+            {scanning ? '扫描中…' : '重新扫描'}
+          </button>
+          <button
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line px-2.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+            onClick={() => setProjectDialog({})}
+          >
+            <Plus size={12} />
+            新建项目
+          </button>
+          <button
+            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[12px] font-medium text-primary-fg transition-opacity hover:opacity-90"
+            onClick={() => setTaskDialog(true)}
+          >
+            <Plus size={12} />
+            新建任务
+          </button>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+        <Sidebar onNewProject={() => setProjectDialog({})} />
+
+        <main className="flex min-w-0 flex-1 flex-col">
+          <WorkspaceTabBar onNewChat={startNewChat} />
+
+          {activeTab ? (
+            <div className="min-h-0 flex-1">
+              <SessionPane />
+            </div>
+          ) : (
+            <div key={`${view}:${projectId ?? ''}:${viewNonce}`} className="flex-1 overflow-y-auto">
+              {view === 'dashboard' && <DashboardView onNewProject={() => setProjectDialog({})} />}
+              {view === 'unassigned' && <SessionsView unassignedOnly />}
+              {projectScoped && (
+                <ProjectView
+                  key={`${view}:${projectId ?? 'none'}:${viewNonce}`}
+                  initialTab={view === 'sessions' ? 'sessions' : 'all'}
+                  onEditProject={(editing) => setProjectDialog({ project: editing })}
+                  onNewTask={() => setTaskDialog(true)}
+                />
+              )}
+            </div>
+          )}
+        </main>
+      </div>
 
       {sessionId && <SessionDrawer />}
       {selectedTaskId && <TaskDetailDrawer />}

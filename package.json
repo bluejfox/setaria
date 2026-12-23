@@ -1,5 +1,6 @@
 {
   "name": "setaria-harness",
+  "productName": "Setaria",
   "version": "0.1.0",
   "private": true,
   "description": "Setaria Harness：本地多项目 Harness 控制台，会话/任务管理 + 待确认待办 + git/流水线集成",
@@ -10,7 +11,9 @@
     "start": "electron-vite preview",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "rebuild:node-pty": "electron-rebuild -f -w node-pty",
-    "test": "vitest run"
+    "test": "vitest run",
+    "pack": "electron-vite build && electron-builder --dir",
+    "dist": "electron-vite build && electron-builder"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.15.0",
@@ -33,10 +36,38 @@
     "@types/react-dom": "~19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "45.8.2",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
+  },
+  "build": {
+    "appId": "com.setaria.harness",
+    "productName": "Setaria",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/node-pty/**"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": null
+    },
+    "electronDist": "node_modules/electron/dist"
   }
 }

@@ -346,6 +346,7 @@ export interface HarnessConsoleApi {
   getState(): Promise<AppState>
   rescan(): Promise<AppState>
   saveProject(input: ProjectInput): Promise<AppState>
+  pickLocalDirectory(): Promise<string | null>
   removeProject(id: string): Promise<AppState>
   createTask(input: TaskCreateInput): Promise<AppState>
   updateTask(id: string, patch: TaskUpdateInput): Promise<AppState>

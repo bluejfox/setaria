@@ -17,9 +17,13 @@ export function TaskRow({ task, showProject = true }: { task: TaskItem; showProj
   const priority = priorityMeta(task.priority)
 
   return (
-    <div className="group flex items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover/40">
+    <div
+      className="group flex cursor-pointer items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover/40"
+      onClick={() => openTask(task.id)}
+    >
       <select
         value={task.statusId}
+        onClick={(event) => event.stopPropagation()}
         onChange={(event) => void updateTask(task.id, { statusId: event.target.value })}
         className={`mt-px h-6 shrink-0 cursor-pointer appearance-none rounded-md px-1.5 text-[11.5px] font-medium outline-none transition-colors hover:bg-hover ${style.text}`}
         title="状态"
@@ -34,8 +38,7 @@ export function TaskRow({ task, showProject = true }: { task: TaskItem; showProj
       <div className="min-w-0 flex-1">
         <div className="flex items-start gap-2">
           <div
-            className="flex min-w-0 flex-1 cursor-pointer items-center text-left text-[13px] font-medium leading-5 text-ink transition-colors hover:text-link"
-            onClick={() => openTask(task.id)}
+            className="flex min-w-0 flex-1 items-center text-left text-[13px] font-medium leading-5 text-ink transition-colors hover:text-link"
           >
             <span className="mr-1.5 shrink-0 font-mono text-[11px] font-normal text-faint">#{task.number}</span>
             <EditableTaskTitle task={task} className="flex-1" />
@@ -72,7 +75,10 @@ export function TaskRow({ task, showProject = true }: { task: TaskItem; showProj
               <span>·</span>
               <button
                 className="max-w-[200px] truncate transition-colors hover:text-link"
-                onClick={() => openSession(task.sessionId)}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  openSession(task.sessionId)
+                }}
                 title={`会话：${task.sessionTitle}`}
               >
                 {task.sessionTitle}

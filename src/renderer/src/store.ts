@@ -73,6 +73,8 @@ interface AppStore {
   scanning: boolean
   view: View
   viewNonce: number
+  sidebarCollapsed: boolean
+  sidebarWidth: number
   projectId: string | null
   sessionId: string | null
   selectedTaskId: string | null
@@ -83,6 +85,8 @@ interface AppStore {
   activeTabId: string | null
   init: () => Promise<void>
   setView: (view: View, projectId?: string | null) => void
+  setSidebarCollapsed: (collapsed: boolean) => void
+  setSidebarWidth: (width: number) => void
   openTaskFilter: (statusId: string) => void
   setTaskStatusFilter: (statusId: string) => void
   setTaskView: (view: TaskViewMode) => void
@@ -144,6 +148,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
   scanning: false,
   view: 'dashboard',
   viewNonce: 0,
+  sidebarCollapsed: typeof localStorage !== 'undefined' && localStorage.getItem('setaria.sidebarCollapsed') === '1',
+  sidebarWidth: (() => {
+    const saved = typeof localStorage !== 'undefined' ? Number(localStorage.getItem('setaria.sidebarWidth')) : NaN
+    return Number.isFinite(saved) && saved >= 160 && saved <= 420 ? saved : 212
+  })(),
   projectId: null,
   sessionId: null,
   selectedTaskId: null,
@@ -180,6 +189,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set({ taskStatusFilter: statusId })
   },
   setTaskStatusFilter: (statusId) => set({ taskStatusFilter: statusId }),
+  setSidebarCollapsed: (collapsed) => {
+    localStorage.setItem('setaria.sidebarCollapsed', collapsed ? '1' : '0')
+    set({ sidebarCollapsed: collapsed })
+  },
+  setSidebarWidth: (width) => {
+    const next = Math.min(420, Math.max(160, width))
+    localStorage.setItem('setaria.sidebarWidth', String(next))
+    set({ sidebarWidth: next })
+  },
   setTaskView: (taskView) => set({ taskView }),
   openTask: (taskId) => set({ selectedTaskId: taskId }),
   closeTask: () => set({ selectedTaskId: null }),

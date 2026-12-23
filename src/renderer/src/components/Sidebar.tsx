@@ -8,6 +8,10 @@ export function Sidebar({ onNewProject }: { onNewProject: () => void }) {
   const projectId = useAppStore((s) => s.projectId)
   const setView = useAppStore((s) => s.setView)
   const setTaskStatusFilter = useAppStore((s) => s.setTaskStatusFilter)
+  const collapsed = useAppStore((s) => s.sidebarCollapsed)
+  const sidebarWidth = useAppStore((s) => s.sidebarWidth)
+  const setSidebarWidth = useAppStore((s) => s.setSidebarWidth)
+
   if (!state) return null
 
   const tasks = state.tasks
@@ -27,10 +31,10 @@ export function Sidebar({ onNewProject }: { onNewProject: () => void }) {
   ]
 
   return (
-    <div className="flex shrink-0 flex-col border-r border-line bg-frame">
-      <div className="drag flex h-12 shrink-0 items-center pl-[78px] text-[12px] font-medium tracking-tight text-muted">
-        Setaria Harness
-      </div>
+    <div
+      className="flex shrink-0 flex-col border-r border-line bg-frame"
+      style={{ width: collapsed ? 44 : 44 + sidebarWidth + 6 }}
+    >
       <div className="flex min-h-0 flex-1">
         <nav className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-line px-1.5 py-2">
           {navItems.map((item) => {
@@ -55,17 +59,20 @@ export function Sidebar({ onNewProject }: { onNewProject: () => void }) {
           })}
         </nav>
 
-        <aside className="flex w-[212px] min-w-0 flex-col bg-panel">
-          <div className="flex items-center justify-between px-3 pb-1 pt-3">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">项目</span>
-            <button
-              className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-ink"
-              onClick={onNewProject}
-              title="新建项目"
-            >
-              <Plus size={13} />
-            </button>
-          </div>
+        {!collapsed && (
+          <aside className="flex min-w-0 shrink-0 flex-col bg-panel" style={{ width: sidebarWidth }}>
+            <div className="flex items-center justify-between px-3 pb-1 pt-3">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-faint">项目</span>
+              <div className="flex items-center gap-0.5">
+                <button
+                  className="flex h-5 w-5 items-center justify-center rounded text-faint transition-colors hover:bg-hover hover:text-ink"
+                  onClick={onNewProject}
+                  title="新建项目"
+                >
+                  <Plus size={13} />
+                </button>
+              </div>
+            </div>
 
           <div className="flex-1 overflow-y-auto px-1.5 pb-2">
             {state.projects.length === 0 && (
@@ -111,11 +118,35 @@ export function Sidebar({ onNewProject }: { onNewProject: () => void }) {
             )}
           </div>
 
-          <div className="border-t border-line px-3 py-2 text-[11px] text-faint">
-            {unconfirmed > 0 && <span className="text-warn">{unconfirmed} 待确认 · </span>}
-            {state.tasks.length} 任务 · {state.sessions.length} 会话
-          </div>
-        </aside>
+            <div className="border-t border-line px-3 py-2 text-[11px] text-faint">
+              {unconfirmed > 0 && <span className="text-warn">{unconfirmed} 待确认 · </span>}
+              {state.tasks.length} 任务 · {state.sessions.length} 会话
+            </div>
+          </aside>
+        )}
+        {!collapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            title="拖动调整项目列表宽度"
+            className="w-1.5 shrink-0 cursor-col-resize bg-frame transition-colors hover:bg-line-strong"
+            onMouseDown={(event) => {
+              event.preventDefault()
+              const startX = event.clientX
+              const startWidth = sidebarWidth
+              document.body.style.userSelect = 'none'
+              const onMove = (moveEvent: MouseEvent) => {
+                setSidebarWidth(Math.min(420, Math.max(160, startWidth + moveEvent.clientX - startX)))
+              }
+              const onUp = () => {
+                document.body.style.userSelect = ''
+                window.removeEventListener('mousemove', onMove)
+              }
+              window.addEventListener('mousemove', onMove)
+              window.addEventListener('mouseup', onUp, { once: true })
+            }}
+          />
+        )}
       </div>
     </div>
   )

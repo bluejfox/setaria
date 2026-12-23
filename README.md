@@ -22,6 +22,12 @@ Setaria Harness 是一个独立桌面应用，面向同时负责多个 toB 项�
 ## 功能
 
 <table>
+<thead>
+<tr>
+<th width="50%" align="left">功能</th>
+<th width="50%" align="left">截图</th>
+</tr>
+</thead>
 <tr>
 <td width="50%" valign="middle">
 
@@ -37,16 +43,16 @@ Setaria Harness 是一个独立桌面应用，面向同时负责多个 toB 项�
 </td>
 </tr>
 <tr>
-<td width="50%">
-
-<img src="docs/assets/screenshots/tasks-board.jpg" alt="任务看板" width="100%" />
-
-</td>
 <td width="50%" valign="middle">
 
 ### 任务看板
 
 按状态列展示卡片，支持拖拽卡片跨列修改状态；页签仅在列表模式显示。
+
+</td>
+<td width="50%">
+
+<img src="docs/assets/screenshots/tasks-board.jpg" alt="任务看板" width="100%" />
 
 </td>
 </tr>
@@ -65,16 +71,16 @@ Setaria Harness 是一个独立桌面应用，面向同时负责多个 toB 项�
 </td>
 </tr>
 <tr>
-<td width="50%">
-
-<img src="docs/assets/screenshots/sessions.jpg" alt="会话列表" width="100%" />
-
-</td>
 <td width="50%" valign="middle">
 
 ### 会话管理
 
 按项目查看会话与已归档会话；支持搜索、归档、恢复与物理删除，自动分析会话总结与任务。
+
+</td>
+<td width="50%">
+
+<img src="docs/assets/screenshots/sessions.jpg" alt="会话列表" width="100%" />
 
 </td>
 </tr>

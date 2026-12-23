@@ -159,13 +159,22 @@ export function TaskDetailDrawer() {
               {priority.label}
             </span>
           )}
-          <button
-            className="ml-auto rounded-md p-1 text-faint transition-colors hover:bg-hover hover:text-ink"
-            onClick={closeTask}
-            title="关闭"
-          >
-            <X size={15} />
-          </button>
+          <div className="ml-auto flex items-center gap-0.5">
+            <button
+              className="rounded-md p-1 text-faint transition-colors hover:bg-hover hover:text-bad"
+              onClick={() => void removeTask()}
+              title="删除任务"
+            >
+              <Trash2 size={14} />
+            </button>
+            <button
+              className="rounded-md p-1 text-faint transition-colors hover:bg-hover hover:text-ink"
+              onClick={closeTask}
+              title="关闭"
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-4">

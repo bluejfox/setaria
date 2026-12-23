@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell, type OpenDialogOptions } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
@@ -293,7 +293,7 @@ function registerIpc(): void {
   ipcMain.handle('project:save', async (_event, input: ProjectInput): Promise<AppState> => {
     const name = (input.name ?? '').trim()
     if (!name) throw new Error('项目名称不能为空')
-    const repoPaths = [...new Set((input.repoPaths ?? []).map((path) => normalizeRepoPath(path)).filter(Boolean))]
+    const repoPaths = [...new Set((input.repoPaths ?? []).map((path) => normalizeRepoPath(path)).filter(Boolean))].slice(0, 1)
     const todoProject = (input.todoProject ?? '').trim() || undefined
     if (input.id) {
       const project = store.projects.find((item) => item.id === input.id)
@@ -313,6 +313,16 @@ function registerIpc(): void {
     reconcileTasks()
     await store.save()
     return buildState()
+  })
+
+  ipcMain.handle('project:pick-directory', async (): Promise<string | null> => {
+    const options: OpenDialogOptions = {
+      title: '选择项目目录',
+      properties: ['openDirectory']
+    }
+    const win = BrowserWindow.getFocusedWindow()
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
   ipcMain.handle('project:remove', async (_event, id: string): Promise<AppState> => {
@@ -520,7 +530,11 @@ function createWindow(): void {
   }
 }
 
-app.setName('Setaria Harness')
+app.setName('Setaria')
+// 应用名称改为 Setaria，但沿用旧数据目录，避免现有 data.json 丢失。
+const explicitUserData = app.commandLine.getSwitchValue('user-data-dir')
+if (explicitUserData) app.setPath('userData', explicitUserData)
+else app.setPath('userData', join(app.getPath('appData'), 'Setaria Harness'))
 
 app.whenReady().then(async () => {
   store = new Store(join(app.getPath('userData'), 'data.json'))

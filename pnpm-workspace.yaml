@@ -1,6 +1,9 @@
 allowBuilds:
+  electron-winstaller: false
   node-pty: true
 onlyBuiltDependencies:
   - electron
   - esbuild
   - node-pty
+overrides:
+  "@electron/get": 5.1.1

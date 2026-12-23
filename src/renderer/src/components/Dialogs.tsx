@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { X } from 'lucide-react'
+import { Folder, FolderOpen, X } from 'lucide-react'
 import type { Project, TaskPriority } from '@shared/types'
 import { useAppStore } from '@/store'
 import { PRIORITY_OPTIONS } from '@/lib/task'
@@ -33,18 +33,34 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 export function ProjectDialog({ project, onClose }: { project?: Project; onClose: () => void }) {
   const saveProject = useAppStore((s) => s.saveProject)
   const [name, setName] = useState(project?.name ?? '')
-  const [repoPaths, setRepoPaths] = useState((project?.repoPaths ?? []).join('\n'))
-  const [todoProject, setTodoProject] = useState(project?.todoProject ?? '')
+  const [repoPath, setRepoPath] = useState(project?.repoPaths[0] ?? '')
+  const [picking, setPicking] = useState(false)
   const [saving, setSaving] = useState(false)
 
+  const pickDirectory = async () => {
+    if (picking) return
+    setPicking(true)
+    try {
+      const dir = await window.api.pickLocalDirectory()
+      if (!dir) return
+      setRepoPath(dir)
+      if (!name.trim()) {
+        const base = dir.replace(/\/+$/, '').split('/').filter(Boolean).pop()
+        if (base) setName(base)
+      }
+    } finally {
+      setPicking(false)
+    }
+  }
+
   const submit = async () => {
-    if (!name.trim()) return
+    if (!name.trim() || !repoPath) return
     setSaving(true)
     const ok = await saveProject({
       id: project?.id,
       name,
-      repoPaths: repoPaths.split('\n'),
-      todoProject
+      repoPaths: [repoPath],
+      todoProject: project?.todoProject ?? ''
     })
     setSaving(false)
     if (ok) onClose()
@@ -54,35 +70,68 @@ export function ProjectDialog({ project, onClose }: { project?: Project; onClose
     <Modal title={project ? '编辑项目' : '新建项目'} onClose={onClose}>
       <div className="flex flex-col gap-4">
         <div>
+          <label className={LABEL}>来源</label>
+          <select className={INPUT} value="local" onChange={() => undefined} title="项目来源">
+            <option value="local">本地目录</option>
+            <option value="github" disabled>
+              GitHub（后续支持）
+            </option>
+          </select>
+        </div>
+        <div>
           <label className={LABEL}>项目名称</label>
           <input
             className={INPUT}
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="例如 itpm"
+            placeholder="例如 demo-app"
             autoFocus
           />
         </div>
         <div>
-          <label className={LABEL}>仓库路径（每行一个，子目录也可以）</label>
-          <textarea
-            className={`${INPUT} min-h-[92px] resize-y font-mono text-[12px]`}
-            value={repoPaths}
-            onChange={(event) => setRepoPaths(event.target.value)}
-            placeholder={'/Users/ray/Documents/work/project/faw/itpm\n~/Documents/work/xxx'}
-          />
+          <div className="mb-1.5 flex items-center justify-between">
+            <label className={`${LABEL} mb-0`}>本地目录</label>
+            {repoPath && (
+              <button
+                type="button"
+                className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] text-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
+                disabled={picking}
+                onClick={() => void pickDirectory()}
+              >
+                <FolderOpen size={12} />
+                {picking ? '选择中…' : '更换目录'}
+              </button>
+            )}
+          </div>
+          {!repoPath ? (
+            <button
+              type="button"
+              className="flex h-[92px] w-full flex-col items-center justify-center gap-2 rounded-md border border-dashed border-line bg-frame/40 text-[12px] text-muted transition-colors hover:border-line-strong hover:bg-hover/40 hover:text-ink disabled:opacity-50"
+              disabled={picking}
+              onClick={() => void pickDirectory()}
+            >
+              <FolderOpen size={18} strokeWidth={1.6} className="text-faint" />
+              {picking ? '正在选择…' : '选择本地目录'}
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 rounded-md border border-line bg-frame/50 px-2.5 py-2">
+              <Folder size={13} strokeWidth={1.8} className="shrink-0 text-faint" />
+              <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted" title={repoPath}>
+                {repoPath}
+              </span>
+              <button
+                type="button"
+                className="rounded p-0.5 text-faint transition-colors hover:bg-hover hover:text-ink"
+                title="移除目录"
+                onClick={() => setRepoPath('')}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
           <p className="mt-1.5 text-[11.5px] leading-4 text-faint">
-            会话按其工作目录（cwd）自动归属到包含它的仓库路径；支持 ~ 开头。
+            一个项目仅关联一个本地目录；会话按工作目录自动归属到项目。
           </p>
-        </div>
-        <div>
-          <label className={LABEL}>待办项目名（可选，后续合并 Markdown 待办用）</label>
-          <input
-            className={INPUT}
-            value={todoProject}
-            onChange={(event) => setTodoProject(event.target.value)}
-            placeholder="例如 itpm"
-          />
         </div>
         <div className="mt-0.5 flex justify-end gap-2">
           <button
@@ -93,10 +142,10 @@ export function ProjectDialog({ project, onClose }: { project?: Project; onClose
           </button>
           <button
             className="h-7 rounded-md bg-primary px-2.5 text-[12px] font-medium text-primary-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-            disabled={!name.trim() || saving}
+            disabled={!name.trim() || !repoPath || saving}
             onClick={() => void submit()}
           >
-            {saving ? '保存中…' : '保存'}
+            {saving ? '保存中…' : project ? '保存' : '创建项目'}
           </button>
         </div>
       </div>

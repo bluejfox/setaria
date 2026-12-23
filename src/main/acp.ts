@@ -124,7 +124,7 @@ export class AcpManager {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false
         } as any,
-        clientInfo: { name: 'Setaria Harness', version: '0.1.0' } as any
+        clientInfo: { name: 'Setaria', version: '0.1.0' } as any
       })) as any
 
       let sessionId = input.sessionId ?? ''
