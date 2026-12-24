@@ -43,7 +43,11 @@ export function WorkspaceTabBar({ onNewChat }: { onNewChat: () => void }) {
                 active ? 'bg-hover text-ink' : 'text-muted hover:bg-hover/50 hover:text-ink'
               }`}
             >
-              <button className="flex min-w-0 items-center gap-1.5" onClick={() => setActiveTab(tab.id)}>
+              <button
+                className="flex min-w-0 items-center gap-1.5"
+                title={tab.title}
+                onClick={() => setActiveTab(tab.id)}
+              >
                 <TabIcon tab={tab} />
                 <span className="max-w-[180px] truncate">{tab.title}</span>
               </button>

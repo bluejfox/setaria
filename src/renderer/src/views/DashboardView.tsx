@@ -34,7 +34,7 @@ export function DashboardView({ onNewProject }: { onNewProject: () => void }) {
   }
 
   return (
-    <div className="mx-auto flex max-w-[1100px] flex-col gap-6 px-6 py-5">
+    <div className="flex w-full min-w-0 flex-col gap-6 px-[10px] py-5">
       <div className="grid grid-cols-4 divide-x divide-line overflow-hidden rounded-lg border border-line bg-panel">
         <Metric label="项目" value={projects.length} />
         <Metric

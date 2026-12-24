@@ -2,7 +2,12 @@ import { spawn } from 'node:child_process'
 import { createReadStream } from 'node:fs'
 import { tmpdir } from 'node:os'
 import readline from 'node:readline'
-import type { SessionAnalysisTaskResult, SessionAnalysisTaskStatus } from '../shared/types'
+import type {
+  AnalysisFeedbackEvent,
+  AnalysisRule,
+  SessionAnalysisTaskResult,
+  SessionAnalysisTaskStatus
+} from '../shared/types'
 import type { ParsedClaudeSession } from './claude'
 import { resolveShellTools } from './env'
 
@@ -218,7 +223,10 @@ function normalizeAnalysis(raw: any): SessionAnalysisOutput | null {
   return { summary, outcome, tasks }
 }
 
-function runClaudeHeadless(prompt: string): Promise<{ stdout: string; stderr: string; code: number | null }> {
+export function runClaudeHeadless(
+  prompt: string,
+  schema: unknown = ANALYSIS_SCHEMA
+): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise(async (resolve) => {
     const tools = await resolveShellTools()
     const child = spawn(
@@ -231,7 +239,7 @@ function runClaudeHeadless(prompt: string): Promise<{ stdout: string; stderr: st
         '--tools',
         '',
         '--json-schema',
-        JSON.stringify(ANALYSIS_SCHEMA)
+        JSON.stringify(schema)
       ],
       {
         cwd: tmpdir(),
@@ -270,12 +278,43 @@ function runClaudeHeadless(prompt: string): Promise<{ stdout: string; stderr: st
   })
 }
 
+export function buildFeedbackPrompt(rules: AnalysisRule[], events: AnalysisFeedbackEvent[]): string {
+  const enabled = rules.filter((rule) => rule.enabled && rule.text.trim())
+  const recent = events.slice(-8)
+  if (enabled.length === 0 && recent.length === 0) return ''
+  const lines: string[] = [
+    '## 用户偏好（根据用户删除/修改自动提取任务的历史反馈生成，优先级高于上面的通用规则）'
+  ]
+  if (enabled.length > 0) {
+    lines.push('规则：')
+    for (const rule of enabled) lines.push(`- ${rule.text.trim()}`)
+  }
+  if (recent.length > 0) {
+    lines.push('最近反馈示例：')
+    for (const event of recent) {
+      const title = event.taskTitle.slice(0, 80)
+      const desc = (event.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+      if (event.type === 'delete') {
+        lines.push(`- 用户删除了自动任务「${title}」${desc ? `：${desc}` : ''}`)
+      } else if (event.field) {
+        lines.push(
+          `- 用户修改了自动任务「${title}」的 ${event.field}：${(event.before ?? '').slice(0, 120)} → ${(event.after ?? '').slice(0, 120)}`
+        )
+      }
+    }
+  }
+  lines.push('请遵循以上偏好：降低被删除同类任务的提取倾向，按用户修改后的粒度、命名、描述和状态判断输出。只有会话确有明确独立交付时才提取，不要机械按关键词过滤。')
+  return lines.join('\n')
+}
+
 export async function analyzeSession(
-  session: ParsedClaudeSession
+  session: ParsedClaudeSession,
+  feedback?: { rules: AnalysisRule[]; events: AnalysisFeedbackEvent[] }
 ): Promise<{ ok: true; output: SessionAnalysisOutput } | { ok: false; error: string }> {
   try {
     const digest = await buildSessionDigest(session)
-    const prompt = `${ANALYSIS_PROMPT}\n\n${digest}`
+    const preference = feedback ? buildFeedbackPrompt(feedback.rules, feedback.events) : ''
+    const prompt = `${ANALYSIS_PROMPT}${preference ? `\n\n${preference}` : ''}\n\n${digest}`
     const result = await runClaudeHeadless(prompt)
     if (result.code !== 0) {
       const detail = result.stderr.trim().slice(-400)

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type {
+  AnalysisFeedbackEvent,
   HarnessTaskStatus,
   SessionAnalysisTaskResult,
   TaskActivity,
@@ -31,7 +32,8 @@ export interface TaskSourceProvider {
   getColumns(): TaskColumn[]
   createTask(input: TaskCreateInput): TaskItem
   updateTask(id: string, patch: TaskUpdateInput): TaskItem
-  deleteTask(id: string): void
+  deleteTask(id: string, recordFeedback?: boolean): void
+  linkSession(id: string, sessionId: string): TaskItem
   addComment(id: string, text: string): TaskItem
   updateComment(taskId: string, commentId: string, text: string): TaskItem
   deleteComment(taskId: string, commentId: string): TaskItem
@@ -185,6 +187,28 @@ export class LocalTaskSource implements TaskSourceProvider {
     return task
   }
 
+  private recordFeedback(event: Omit<AnalysisFeedbackEvent, 'id' | 'at'>, at: string): void {
+    const feedback = this.store.analysisFeedback
+    if (event.type === 'edit' && event.field) {
+      const existing = [...feedback.events]
+        .reverse()
+        .find((item) => item.type === 'edit' && item.taskId === event.taskId && item.field === event.field)
+      if (existing && existing.after === event.before) {
+        existing.after = event.after
+        existing.taskTitle = event.taskTitle
+        existing.at = at
+        feedback.revision++
+        return
+      }
+    }
+    feedback.events.push({
+      ...event,
+      id: `f-${randomUUID().slice(0, 10)}`,
+      at
+    })
+    feedback.revision++
+  }
+
   private projectLabel(projectId: string | null): string {
     if (!projectId) return '未归类'
     return this.store.projects.find((project) => project.id === projectId)?.name ?? projectId
@@ -195,6 +219,7 @@ export class LocalTaskSource implements TaskSourceProvider {
     const now = nowIso()
     let changed = false
     let statusChanged = false
+    const edits: Array<{ field: 'title' | 'description' | 'status'; before: string; after: string }> = []
 
     if (typeof patch.title === 'string') {
       const title = patch.title.trim()
@@ -202,6 +227,7 @@ export class LocalTaskSource implements TaskSourceProvider {
         const oldTitle = task.title
         task.title = title
         task.titleOverridden = true
+        edits.push({ field: 'title', before: oldTitle, after: title })
         changed = true
         task.activity.push(
           makeActivity(
@@ -216,8 +242,10 @@ export class LocalTaskSource implements TaskSourceProvider {
       }
     }
     if (typeof patch.description === 'string' && patch.description !== task.description) {
+      const oldDescription = task.description
       task.description = patch.description
       task.descriptionOverridden = true
+      edits.push({ field: 'description', before: oldDescription, after: patch.description })
       changed = true
       task.activity.push(makeActivity('edited', '描述已更新', 'me', 'description'))
     }
@@ -242,6 +270,7 @@ export class LocalTaskSource implements TaskSourceProvider {
         const oldName = columns.find((column) => column.id === task.statusId)?.name ?? task.statusId
         const newName = columns.find((column) => column.id === nextStatus)?.name ?? nextStatus
         task.statusId = nextStatus
+        edits.push({ field: 'status', before: oldName, after: newName })
         task.completedAt = nextStatus === 'done' ? now : undefined
         task.activity.push(makeActivity('status', `状态：${oldName} → ${newName}`, 'me', 'status', oldName, newName))
         statusChanged = true
@@ -289,16 +318,61 @@ export class LocalTaskSource implements TaskSourceProvider {
     if (changed) {
       task.updatedAt = now
     }
+    if (task.analysis) {
+      for (const edit of edits) {
+        this.recordFeedback(
+          {
+            type: 'edit',
+            taskId: task.id,
+            taskTitle: task.title,
+            description: task.description,
+            sessionId: task.sessionId,
+            projectId: task.projectId,
+            statusId: task.statusId,
+            field: edit.field,
+            before: edit.before,
+            after: edit.after
+          },
+          now
+        )
+      }
+    }
     if (statusChanged || (patch.beforeTaskId !== undefined && patch.beforeTaskId !== null)) {
       this.reorderColumn(task.statusId, task, patch.beforeTaskId ?? null)
     }
     return task
   }
 
-  deleteTask(id: string): void {
+  deleteTask(id: string, recordFeedback = true): void {
     const task = this.requireTask(id)
+    if (task.analysis && recordFeedback) {
+      this.recordFeedback(
+        {
+          type: 'delete',
+          taskId: task.id,
+          taskTitle: task.title,
+          description: task.description,
+          sessionId: task.sessionId,
+          projectId: task.projectId,
+          statusId: task.statusId
+        },
+        nowIso()
+      )
+    }
     if (!this.store.deletedTaskIds.includes(id)) this.store.deletedTaskIds.push(task.id)
     this.store.tasks = this.store.tasks.filter((item) => item.id !== id)
+  }
+
+  linkSession(id: string, sessionId: string): TaskItem {
+    const task = this.requireTask(id)
+    const value = String(sessionId ?? '').trim()
+    if (!value) return task
+    if (task.sessionId !== value) {
+      task.sessionId = value
+      task.updatedAt = nowIso()
+      task.activity.push(makeActivity('session', `关联会话：${value.slice(0, 8)}`, 'system'))
+    }
+    return task
   }
 
   addComment(id: string, text: string): TaskItem {

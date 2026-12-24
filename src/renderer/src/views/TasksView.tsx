@@ -4,6 +4,7 @@ import type { Project, TaskColumn, TaskColumnTone, TaskItem } from '@shared/type
 import { useAppStore } from '@/store'
 import { formatTime } from '@/lib/format'
 import { EditableTaskTitle } from '@/components/EditableTaskTitle'
+import { Select } from '@/components/Select'
 import { PRIORITY_OPTIONS, TONE_META, TONE_OPTIONS, dueMeta, isClosedStatus, priorityMeta } from '@/lib/task'
 
 export function TasksView() {
@@ -70,7 +71,7 @@ export function TasksView() {
   }
 
   return (
-    <div className="mx-auto flex max-w-[1180px] flex-col gap-4 px-6 py-5">
+    <div className="flex w-full min-w-0 flex-col gap-4 px-[10px] py-5">
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-0.5 rounded-md border border-line bg-panel p-0.5">
           <button
@@ -93,19 +94,17 @@ export function TasksView() {
           </button>
         </div>
 
-        <select
-          className="h-7 rounded-md border border-line bg-panel px-2 text-[12px] text-muted outline-none focus:border-line-strong"
+        <Select
+          className="h-7 rounded-md border border-line bg-panel px-2 text-[12px] text-muted transition-colors focus:border-line-strong"
           value="local"
           onChange={() => undefined}
+          options={taskSources.map((source) => ({
+            value: source.id,
+            label: `${source.label}${source.available ? '' : '（后续支持）'}`,
+            disabled: !source.available
+          }))}
           title="任务来源"
-        >
-          {taskSources.map((source) => (
-            <option key={source.id} value={source.id} disabled={!source.available}>
-              {source.label}
-              {source.available ? '' : '（后续支持）'}
-            </option>
-          ))}
-        </select>
+        />
 
         <div className="relative w-[200px]">
           <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
@@ -118,61 +117,52 @@ export function TasksView() {
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          <select
-            className="h-7 rounded-md border border-line bg-panel px-2 text-[12px] text-muted outline-none focus:border-line-strong"
+          <Select
+            className="h-7 rounded-md border border-line bg-panel px-2 text-[12px] text-muted transition-colors focus:border-line-strong"
             value={projectFilter}
-            onChange={(event) => setProjectFilter(event.target.value)}
+            onChange={setProjectFilter}
+            options={[
+              { value: 'all', label: '全部项目' },
+              ...projects.map((project) => ({ value: project.id, label: project.name })),
+              { value: '__none__', label: '未归类' }
+            ]}
             title="按项目筛选"
-          >
-            <option value="all">全部项目</option>
-            {projects.map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))}
-            <option value="__none__">未归类</option>
-          </select>
-          <select
-            className="h-7 rounded-md border border-line bg-panel px-2 text-[12px] text-muted outline-none focus:border-line-strong"
+          />
+          <Select
+            className="h-7 rounded-md border border-line bg-panel px-2 text-[12px] text-muted transition-colors focus:border-line-strong"
             value={statusFilter}
-            onChange={(event) => setStatusFilter(event.target.value)}
+            onChange={setStatusFilter}
+            options={[
+              { value: 'all', label: '全部状态' },
+              ...taskColumns.map((column) => ({ value: column.id, label: column.name }))
+            ]}
             title="按状态筛选"
-          >
-            <option value="all">全部状态</option>
-            {taskColumns.map((column) => (
-              <option key={column.id} value={column.id}>
-                {column.name}
-              </option>
-            ))}
-          </select>
-          <select
-            className="h-7 rounded-md border border-line bg-panel px-2 text-[12px] text-muted outline-none focus:border-line-strong"
+          />
+          <Select
+            className="h-7 rounded-md border border-line bg-panel px-2 text-[12px] text-muted transition-colors focus:border-line-strong"
             value={priorityFilter}
-            onChange={(event) => setPriorityFilter(event.target.value)}
+            onChange={setPriorityFilter}
+            options={[
+              { value: 'all', label: '全部优先级' },
+              ...PRIORITY_OPTIONS.filter((option) => option.value).map((option) => ({
+                value: option.value as string,
+                label: option.label
+              })),
+              { value: 'none', label: '无优先级' }
+            ]}
             title="按优先级筛选"
-          >
-            <option value="all">全部优先级</option>
-            {PRIORITY_OPTIONS.filter((option) => option.value).map((option) => (
-              <option key={option.label} value={option.value as string}>
-                {option.label}
-              </option>
-            ))}
-            <option value="none">无优先级</option>
-          </select>
+          />
           {allTags.length > 0 && (
-            <select
-              className="h-7 rounded-md border border-line bg-panel px-2 text-[12px] text-muted outline-none focus:border-line-strong"
+            <Select
+              className="h-7 rounded-md border border-line bg-panel px-2 text-[12px] text-muted transition-colors focus:border-line-strong"
               value={tagFilter}
-              onChange={(event) => setTagFilter(event.target.value)}
+              onChange={setTagFilter}
+              options={[
+                { value: 'all', label: '全部标签' },
+                ...allTags.map((tag) => ({ value: tag, label: tag }))
+              ]}
               title="按标签筛选"
-            >
-              <option value="all">全部标签</option>
-              {allTags.map((tag) => (
-                <option key={tag} value={tag}>
-                  {tag}
-                </option>
-              ))}
-            </select>
+            />
           )}
           <button
             className="flex h-7 items-center gap-1.5 rounded-md border border-line px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
@@ -588,20 +578,13 @@ function ColumnsDialog({ onClose }: { onClose: () => void }) {
                 <span className="cursor-grab px-1 text-faint" title="拖动排序">
                   ⋮⋮
                 </span>
-                <select
-                  className="h-6 rounded border border-line bg-panel px-1 text-[11px] text-muted outline-none"
+                <Select
+                  className="h-6 rounded border border-line bg-panel px-1.5 text-[11px] text-muted"
                   value={column.tone}
-                  onChange={(event) =>
-                    updateColumn(index, { tone: event.target.value as TaskColumnTone })
-                  }
+                  onChange={(value) => updateColumn(index, { tone: value as TaskColumnTone })}
+                  options={TONE_OPTIONS.map((tone) => ({ value: tone, label: TONE_META[tone].option }))}
                   title="列颜色"
-                >
-                  {TONE_OPTIONS.map((tone) => (
-                    <option key={tone} value={tone}>
-                      {TONE_META[tone].option}
-                    </option>
-                  ))}
-                </select>
+                />
                 <input
                   className="h-6 min-w-0 flex-1 rounded border border-line bg-panel px-2 text-[12px] text-ink outline-none focus:border-line-strong"
                   value={column.name}

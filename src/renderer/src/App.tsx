@@ -8,6 +8,7 @@ import { TaskDetailDrawer } from '@/components/TaskDetailDrawer'
 import { WorkspaceTabBar } from '@/components/WorkspaceTabBar'
 import { SessionPane } from '@/components/SessionPane'
 import { ProjectDialog, TaskDialog } from '@/components/Dialogs'
+import { SettingsPanel } from '@/components/SettingsPanel'
 import { DashboardView } from '@/views/DashboardView'
 import { SessionsView } from '@/views/SessionsView'
 import { ProjectView } from '@/views/ProjectView'
@@ -43,10 +44,22 @@ export default function App() {
 
   const [projectDialog, setProjectDialog] = useState<{ project?: Project } | null>(null)
   const [taskDialog, setTaskDialog] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
 
   useEffect(() => {
     void init()
   }, [init])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === ',') {
+        event.preventDefault()
+        setSettingsOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   if (loading || !state) {
     return (
@@ -144,7 +157,7 @@ export default function App() {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <Sidebar onNewProject={() => setProjectDialog({})} />
+        <Sidebar onNewProject={() => setProjectDialog({})} onOpenSettings={() => setSettingsOpen(true)} />
 
         <main className="flex min-w-0 flex-1 flex-col">
           <WorkspaceTabBar onNewChat={startNewChat} />
@@ -172,12 +185,13 @@ export default function App() {
 
       {sessionId && <SessionDrawer />}
       {selectedTaskId && <TaskDetailDrawer />}
+      {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
       {projectDialog && (
         <ProjectDialog project={projectDialog.project} onClose={() => setProjectDialog(null)} />
       )}
       {taskDialog && (
         <TaskDialog
-          defaultProjectId={view === 'project' ? projectId : null}
+          defaultProjectId={projectScoped ? projectId : null}
           onClose={() => setTaskDialog(false)}
         />
       )}

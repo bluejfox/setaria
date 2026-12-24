@@ -31,11 +31,14 @@ export class TerminalManager {
       throw new Error('工作目录不存在')
     }
     const tools = await resolveShellTools()
+    const newSessionId = !input.resumeSessionId && input.taskId ? randomUUID() : undefined
     const args = input.resumeSessionId
       ? ['--resume', input.resumeSessionId]
-      : input.initialPrompt
-        ? [input.initialPrompt]
-        : []
+      : newSessionId
+        ? ['--session-id', newSessionId, ...(input.initialPrompt ? [input.initialPrompt] : [])]
+        : input.initialPrompt
+          ? [input.initialPrompt]
+          : []
     const projectName = basename(cwd) || cwd
     const title =
       input.title || (input.resumeSessionId ? `Claude Code · 续跑 ${projectName}` : `Claude Code · ${projectName}`)
@@ -52,6 +55,7 @@ export class TerminalManager {
       title,
       cwd,
       resumeSessionId: input.resumeSessionId,
+      sessionId: input.resumeSessionId ?? newSessionId,
       status: 'running',
       startedAt: new Date().toISOString(),
       projectId: input.projectId ?? null

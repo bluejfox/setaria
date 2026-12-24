@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Check, Circle, Loader2, ShieldAlert, Square, X } from 'lucide-react'
 import { useAppStore, type AcpTabState } from '@/store'
+import { Select } from './Select'
 
 const PLAN_STATUS: Record<string, string> = {
   pending: '未开始',
@@ -46,18 +47,13 @@ export function AcpChatPane({ tabId }: { tabId: string }) {
         <span className="truncate font-mono">{tab.cwd}</span>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {tab.modes && (
-            <select
+            <Select
               value={tab.modes.currentModeId}
-              onChange={(event) => void setAcpMode(tab.id, event.target.value)}
-              className="h-6 rounded-md border border-line bg-panel px-1.5 text-[11.5px] text-muted outline-none hover:text-ink focus:border-line-strong"
+              onChange={(value) => void setAcpMode(tab.id, value)}
+              options={tab.modes.availableModes.map((mode) => ({ value: mode.id, label: mode.name }))}
+              className="h-6 rounded-md border border-line bg-panel px-1.5 text-[11.5px] text-muted transition-colors hover:text-ink"
               title="权限模式"
-            >
-              {tab.modes.availableModes.map((mode) => (
-                <option key={mode.id} value={mode.id} className="bg-panel2 text-ink">
-                  {mode.name}
-                </option>
-              ))}
-            </select>
+            />
           )}
           {tab.sessionId && <span className="font-mono">{tab.sessionId.slice(0, 8)}</span>}
         </div>

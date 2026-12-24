@@ -3,6 +3,7 @@ import { Folder, FolderOpen, X } from 'lucide-react'
 import type { Project, TaskPriority } from '@shared/types'
 import { useAppStore } from '@/store'
 import { PRIORITY_OPTIONS } from '@/lib/task'
+import { Select } from './Select'
 
 const INPUT =
   'w-full rounded-md border border-line bg-frame px-2.5 py-1.5 text-[13px] text-ink outline-none transition-colors placeholder:text-faint focus:border-line-strong focus:ring-2 focus:ring-ink/10'
@@ -71,12 +72,16 @@ export function ProjectDialog({ project, onClose }: { project?: Project; onClose
       <div className="flex flex-col gap-4">
         <div>
           <label className={LABEL}>来源</label>
-          <select className={INPUT} value="local" onChange={() => undefined} title="项目来源">
-            <option value="local">本地目录</option>
-            <option value="github" disabled>
-              GitHub（后续支持）
-            </option>
-          </select>
+          <Select
+            className={INPUT}
+            value="local"
+            onChange={() => undefined}
+            options={[
+              { value: 'local', label: '本地目录' },
+              { value: 'github', label: 'GitHub（后续支持）', disabled: true }
+            ]}
+            title="项目来源"
+          />
         </div>
         <div>
           <label className={LABEL}>项目名称</label>
@@ -214,27 +219,24 @@ export function TaskDialog({
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className={LABEL}>状态</label>
-            <select className={INPUT} value={statusId} onChange={(event) => setStatusId(event.target.value)}>
-              {columns.map((column) => (
-                <option key={column.id} value={column.id}>
-                  {column.name}
-                </option>
-              ))}
-            </select>
+            <Select
+              className={INPUT}
+              value={statusId}
+              onChange={setStatusId}
+              options={columns.map((column) => ({ value: column.id, label: column.name }))}
+            />
           </div>
           <div>
             <label className={LABEL}>优先级</label>
-            <select
+            <Select
               className={INPUT}
               value={priority ?? ''}
-              onChange={(event) => setPriority((event.target.value || null) as TaskPriority)}
-            >
-              {PRIORITY_OPTIONS.map((option) => (
-                <option key={option.label} value={option.value ?? ''}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+              onChange={(value) => setPriority((value || null) as TaskPriority)}
+              options={PRIORITY_OPTIONS.map((option) => ({
+                value: option.value ?? '',
+                label: option.label
+              }))}
+            />
           </div>
           <div>
             <label className={LABEL}>截止日期</label>
@@ -247,18 +249,15 @@ export function TaskDialog({
           </div>
           <div>
             <label className={LABEL}>项目</label>
-            <select
+            <Select
               className={INPUT}
               value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
-            >
-              <option value="">未归类</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
+              onChange={setProjectId}
+              options={[
+                { value: '', label: '未归类' },
+                ...projects.map((project) => ({ value: project.id, label: project.name }))
+              ]}
+            />
           </div>
           <div className="col-span-2">
             <label className={LABEL}>标签（逗号分隔）</label>

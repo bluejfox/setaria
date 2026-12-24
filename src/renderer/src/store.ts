@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { buildTaskStartPrompt } from '@/lib/taskPrompt'
 import type {
   AcpEvent,
   AcpModeInfo,
@@ -170,7 +171,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const orphanAcpTabs = await window.api.acpList().catch(() => [] as string[])
       for (const tabId of orphanAcpTabs) void window.api.acpClose(tabId).catch(() => undefined)
       const terminalTabs: WorkspaceTab[] = terminals.map((info) => ({ kind: 'terminal', ...info }))
-      set({ state, loading: false, tabs: terminalTabs })
+      set({
+        state,
+        loading: false,
+        tabs: terminalTabs,
+        view: state.settings.defaultView,
+        taskView: state.settings.defaultTaskView
+      })
     } catch (error) {
       set({ loading: false })
       get().notify(`加载失败：${errorText(error)}`, 'error')
@@ -378,13 +385,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       get().notify('该任务没有关联项目或会话目录，无法启动会话', 'error')
       return
     }
-    const lines = [`任务 #${task.number}：${task.title}`]
-    if (task.description) lines.push(`\n描述：\n${task.description}`)
-    if (task.priority) lines.push(`优先级：${task.priority}`)
-    if (task.tags.length > 0) lines.push(`标签：${task.tags.join('、')}`)
-    if (task.dueDate) lines.push(`截止日期：${task.dueDate}`)
-    lines.push('\n请先了解相关上下文，再开始处理这个任务。')
-    const initialPrompt = lines.join('\n')
+    const initialPrompt = buildTaskStartPrompt(task, project?.name ?? '', cwd)
     get().closeTask()
     if (mode === 'chat') {
       await get().openAcpTab({
@@ -398,7 +399,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
         cwd,
         title: `任务 #${task.number} · ${task.title.slice(0, 24)}`,
         projectId: task.projectId,
-        initialPrompt
+        initialPrompt,
+        taskId: task.id
       })
     }
   },
@@ -522,8 +524,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   closeTab: async (tabId) => {
     const tab = get().tabs.find((item) => item.id === tabId)
     if (!tab) return
-    if (tab.kind === 'terminal') await window.api.terminalClose(tabId).catch(() => undefined)
-    else if (tab.kind === 'acp') await window.api.acpClose(tabId).catch(() => undefined)
+    if (tab.kind === 'terminal') {
+      await window.api.terminalClose(tabId).catch(() => undefined)
+      setTimeout(() => void get().rescanSilent(), 300)
+    } else if (tab.kind === 'acp') await window.api.acpClose(tabId).catch(() => undefined)
     set((prev) => ({
       tabs: prev.tabs.filter((item) => item.id !== tabId),
       activeTabId: prev.activeTabId === tabId ? null : prev.activeTabId

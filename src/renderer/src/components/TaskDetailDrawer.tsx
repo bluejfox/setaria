@@ -14,6 +14,7 @@ import type { TaskPriority } from '@shared/types'
 import { useAppStore } from '@/store'
 import { HARNESS_STATUS_LABEL, formatDateTime, formatTime } from '@/lib/format'
 import { PRIORITY_OPTIONS, columnStyle, isClosedStatus, priorityMeta } from '@/lib/task'
+import { Select } from '@/components/Select'
 
 const INPUT =
   'w-full rounded-md border border-line bg-frame px-2.5 py-1.5 text-[12.5px] text-ink outline-none transition-colors placeholder:text-faint focus:border-line-strong focus:ring-2 focus:ring-ink/10'
@@ -225,35 +226,28 @@ export function TaskDetailDrawer() {
             <div className="grid grid-cols-2 gap-x-3 gap-y-3">
               <div>
                 <label className={FIELD_LABEL}>状态</label>
-                <select
+                <Select
                   className={INPUT}
                   value={task.statusId}
-                  onChange={(event) => void updateTask(task.id, { statusId: event.target.value })}
-                >
-                  {columns.map((column) => (
-                    <option key={column.id} value={column.id}>
-                      {column.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(value) => void updateTask(task.id, { statusId: value })}
+                  options={columns.map((column) => ({ value: column.id, label: column.name }))}
+                />
               </div>
               <div>
                 <label className={FIELD_LABEL}>优先级</label>
-                <select
+                <Select
                   className={INPUT}
                   value={task.priority ?? ''}
-                  onChange={(event) =>
+                  onChange={(value) =>
                     void updateTask(task.id, {
-                      priority: (event.target.value || null) as TaskPriority
+                      priority: (value || null) as TaskPriority
                     })
                   }
-                >
-                  {PRIORITY_OPTIONS.map((option) => (
-                    <option key={option.label} value={option.value ?? ''}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+                  options={PRIORITY_OPTIONS.map((option) => ({
+                    value: option.value ?? '',
+                    label: option.label
+                  }))}
+                />
               </div>
               <div>
                 <label className={FIELD_LABEL}>截止日期</label>
@@ -279,20 +273,15 @@ export function TaskDetailDrawer() {
               </div>
               <div>
                 <label className={FIELD_LABEL}>项目</label>
-                <select
+                <Select
                   className={INPUT}
                   value={task.projectId ?? ''}
-                  onChange={(event) =>
-                    void updateTask(task.id, { projectId: event.target.value || null })
-                  }
-                >
-                  <option value="">未归类</option>
-                  {projects.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(value) => void updateTask(task.id, { projectId: value || null })}
+                  options={[
+                    { value: '', label: '未归类' },
+                    ...projects.map((item) => ({ value: item.id, label: item.name }))
+                  ]}
+                />
               </div>
               <div className="col-span-2">
                 <label className={FIELD_LABEL}>标签</label>

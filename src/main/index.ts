@@ -7,10 +7,12 @@ import { claudeProjectsRoots, extractFileChanges, scanClaudeSessions, type Parse
 import { Store } from './store'
 import { LocalTaskSource, PLANNED_TASK_SOURCES, type TaskSourceProvider } from './taskSource'
 import { analyzeSession } from './sessionAnalysis'
+import { consolidateAnalysisRules } from './analysisFeedback'
 import { archiveSessionFiles, deleteSessionFiles, restoreArchivedSession } from './sessionFiles'
 import { TerminalManager } from './terminal'
 import { AcpManager } from './acp'
 import { getCommitDetail, getFileCommitDiff, getFileHistory, getGitChanges } from './git'
+import { createEntry, deleteEntry, duplicateEntry, listDirectory, renameEntry } from './fsList'
 import type {
   AcpEvent,
   AcpStartInput,
@@ -37,6 +39,9 @@ let acpManager: AcpManager
 let analysisRunning = false
 let analysisPending = 0
 let analysisDirty = false
+let ruleMergeTimer: NodeJS.Timeout | null = null
+let ruleMergeRunning = false
+let ruleMergeDirty = false
 
 function broadcast(channel: string, payload: unknown): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -51,6 +56,33 @@ function normalizeRepoPath(input: string): string {
   else if (value.startsWith('~/')) value = join(homedir(), value.slice(2))
   value = resolve(value).replace(/\/+$/, '')
   return value || '/'
+}
+
+function isUnderPath(cwd: string, root: string): boolean {
+  const normalized = cwd.replace(/\/+$/, '') || '/'
+  const base = root.replace(/\/+$/, '') || '/'
+  return normalized === base || normalized.startsWith(base === '/' ? '/' : `${base}/`)
+}
+
+function ensureProjectsForSessionDirs(sessions: ParsedClaudeSession[]): void {
+  const cwds = [
+    ...new Set(
+      sessions
+        .map((session) => (session.cwd ? normalizeRepoPath(session.cwd) : ''))
+        .filter(Boolean)
+    )
+  ].sort((a, b) => a.split('/').length - b.split('/').length || a.length - b.length)
+  const now = new Date().toISOString()
+  for (const cwd of cwds) {
+    if (store.ignoredProjectPaths.some((path) => isUnderPath(cwd, path))) continue
+    if (matchProjectId(cwd, store.projects)) continue
+    store.projects.push({
+      id: `p-${randomUUID().slice(0, 8)}`,
+      name: basename(cwd) || '未命名项目',
+      repoPaths: [cwd],
+      createdAt: now
+    })
+  }
 }
 
 function matchProjectId(cwd: string, projects: Project[]): string | null {
@@ -110,6 +142,7 @@ async function pendingAnalysisSessions(): Promise<Array<{ session: ParsedClaudeS
 }
 
 async function triggerSessionAnalysis(): Promise<void> {
+  if (!store.settings.autoAnalyze) return
   if (analysisRunning) {
     analysisDirty = true
     return
@@ -137,7 +170,10 @@ async function triggerSessionAnalysis(): Promise<void> {
       if (!parsedSessions.some((current) => current.id === session.id) || store.archivedSessions[session.id]) {
         continue
       }
-      const result = await analyzeSession(session)
+      const result = await analyzeSession(session, {
+        rules: store.analysisFeedback.rules,
+        events: store.analysisFeedback.events
+      })
       const analyzedAt = new Date().toISOString()
       if (result.ok) {
         store.sessionAnalyses[session.id] = {
@@ -185,6 +221,7 @@ async function triggerSessionAnalysis(): Promise<void> {
 async function rescanClaude(): Promise<void> {
   claudeRoots = claudeProjectsRoots()
   parsedSessions = await scanClaudeSessions(claudeRoots)
+  ensureProjectsForSessionDirs(parsedSessions)
   scannedAt = new Date().toISOString()
   reconcileTasks()
   await store.save()
@@ -247,7 +284,68 @@ function buildState(): AppState {
     scannedAt,
     claudeRoots,
     analysisPending,
-    analysisRunning
+    analysisRunning,
+    settings: { ...store.settings },
+    analysisFeedback: { ...store.analysisFeedback, merging: ruleMergeRunning },
+    dataFilePath: store.filePath,
+    archiveDir: join(app.getPath('userData'), 'session-archives'),
+    appVersion: app.getVersion()
+  }
+}
+
+function scheduleRuleMerge(delay = 1500): void {
+  if (ruleMergeTimer) clearTimeout(ruleMergeTimer)
+  ruleMergeTimer = setTimeout(() => {
+    ruleMergeTimer = null
+    void runRuleMerge()
+  }, delay)
+}
+
+async function runRuleMerge(): Promise<void> {
+  if (ruleMergeRunning) {
+    ruleMergeDirty = true
+    return
+  }
+  ruleMergeRunning = true
+  store.analysisFeedback.merging = true
+  broadcast('state:updated', buildState())
+  const targetRevision = store.analysisFeedback.revision
+  try {
+    const result = await consolidateAnalysisRules({
+      existingRules: store.analysisFeedback.rules,
+      events: store.analysisFeedback.events
+    })
+    const now = new Date().toISOString()
+    if (result.ok) {
+      const existingByText = new Map(store.analysisFeedback.rules.map((rule) => [rule.text, rule]))
+      store.analysisFeedback.rules = result.rules.map((rule) => {
+        const existing = existingByText.get(rule.text)
+        return {
+          id: existing?.id ?? `r-${randomUUID().slice(0, 8)}`,
+          text: rule.text,
+          enabled: existing?.enabled ?? true,
+          sourceCount: rule.sourceCount,
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now
+        }
+      })
+      store.analysisFeedback.lastConsolidatedRevision = targetRevision
+      store.analysisFeedback.lastMergeAt = now
+      store.analysisFeedback.lastMergeError = undefined
+    } else {
+      store.analysisFeedback.lastMergeError = result.error
+    }
+  } catch (error) {
+    store.analysisFeedback.lastMergeError = error instanceof Error ? error.message : String(error)
+  } finally {
+    ruleMergeRunning = false
+    store.analysisFeedback.merging = false
+    await store.save()
+    broadcast('state:updated', buildState())
+    if (ruleMergeDirty || store.analysisFeedback.revision > targetRevision) {
+      ruleMergeDirty = false
+      scheduleRuleMerge(500)
+    }
   }
 }
 
@@ -296,7 +394,10 @@ function registerIpc(): void {
     const repoPaths = [...new Set((input.repoPaths ?? []).map((path) => normalizeRepoPath(path)).filter(Boolean))].slice(0, 1)
     const todoProject = (input.todoProject ?? '').trim() || undefined
     if (input.id) {
-      const project = store.projects.find((item) => item.id === input.id)
+      if (repoPaths.length > 0) {
+      store.ignoredProjectPaths = store.ignoredProjectPaths.filter((path) => path !== repoPaths[0])
+    }
+    const project = store.projects.find((item) => item.id === input.id)
       if (!project) throw new Error('项目不存在')
       project.name = name
       project.repoPaths = repoPaths
@@ -325,7 +426,75 @@ function registerIpc(): void {
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
+  ipcMain.handle('settings:update', async (_event, patch: Partial<AppState['settings']>): Promise<AppState> => {
+    const next = patch && typeof patch === 'object' ? patch : {}
+    if (['dashboard', 'tasks', 'sessions'].includes(next.defaultView as string)) {
+      store.settings.defaultView = next.defaultView as AppState['settings']['defaultView']
+    }
+    if (['list', 'board'].includes(next.defaultTaskView as string)) {
+      store.settings.defaultTaskView = next.defaultTaskView as AppState['settings']['defaultTaskView']
+    }
+    if (typeof next.autoAnalyze === 'boolean') store.settings.autoAnalyze = next.autoAnalyze
+    await store.save()
+    broadcast('state:updated', buildState())
+    if (!store.settings.autoAnalyze) analysisDirty = false
+    else void triggerSessionAnalysis()
+    return buildState()
+  })
+
+  ipcMain.handle(
+    'analysis-feedback:rule-update',
+    async (_event, id: string, patch: { text?: string; enabled?: boolean }): Promise<AppState> => {
+      const rule = store.analysisFeedback.rules.find((item) => item.id === id)
+      if (!rule) throw new Error('规则不存在')
+      if (typeof patch?.text === 'string') {
+        const text = patch.text.trim()
+        if (text) rule.text = text.slice(0, 300)
+      }
+      if (typeof patch?.enabled === 'boolean') rule.enabled = patch.enabled
+      rule.updatedAt = new Date().toISOString()
+      await store.save()
+      broadcast('state:updated', buildState())
+      return buildState()
+    }
+  )
+
+  ipcMain.handle('analysis-feedback:rule-delete', async (_event, id: string): Promise<AppState> => {
+    store.analysisFeedback.rules = store.analysisFeedback.rules.filter((rule) => rule.id !== id)
+    await store.save()
+    broadcast('state:updated', buildState())
+    return buildState()
+  })
+
+  ipcMain.handle('analysis-feedback:regenerate', async (): Promise<AppState> => {
+    void runRuleMerge()
+    return buildState()
+  })
+
+  ipcMain.handle('analysis-feedback:clear', async (): Promise<AppState> => {
+    store.analysisFeedback = {
+      events: [],
+      rules: [],
+      revision: 0,
+      lastConsolidatedRevision: 0,
+      merging: false
+    }
+    if (ruleMergeTimer) {
+      clearTimeout(ruleMergeTimer)
+      ruleMergeTimer = null
+    }
+    await store.save()
+    broadcast('state:updated', buildState())
+    return buildState()
+  })
+
   ipcMain.handle('project:remove', async (_event, id: string): Promise<AppState> => {
+    const project = store.projects.find((item) => item.id === id)
+    if (project) {
+      for (const path of project.repoPaths) {
+        if (!store.ignoredProjectPaths.includes(path)) store.ignoredProjectPaths.push(path)
+      }
+    }
     store.projects = store.projects.filter((item) => item.id !== id)
     reconcileTasks()
     await store.save()
@@ -339,8 +508,10 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('task:update', async (_event, id: string, patch: TaskUpdateInput): Promise<AppState> => {
+    const revision = store.analysisFeedback.revision
     taskSource.updateTask(id, patch)
     await store.save()
+    if (store.analysisFeedback.revision > revision) scheduleRuleMerge()
     return buildState()
   })
 
@@ -369,8 +540,10 @@ function registerIpc(): void {
   )
 
   ipcMain.handle('task:delete', async (_event, id: string): Promise<AppState> => {
+    const revision = store.analysisFeedback.revision
     taskSource.deleteTask(id)
     await store.save()
+    if (store.analysisFeedback.revision > revision) scheduleRuleMerge()
     return buildState()
   })
 
@@ -379,6 +552,14 @@ function registerIpc(): void {
     await store.save()
     return buildState()
   })
+
+  ipcMain.handle('fs:list-directory', async (_event, dir: string) => listDirectory(dir))
+  ipcMain.handle('fs:create-entry', async (_event, parentDir: string, name: string, kind: 'file' | 'folder') =>
+    createEntry(parentDir, name, kind)
+  )
+  ipcMain.handle('fs:rename-entry', async (_event, path: string, newName: string) => renameEntry(path, newName))
+  ipcMain.handle('fs:delete-entry', async (_event, path: string) => deleteEntry(path))
+  ipcMain.handle('fs:duplicate-entry', async (_event, path: string) => duplicateEntry(path))
 
   ipcMain.handle('shell:open-path', async (_event, path: string): Promise<void> => {
     if (path) await shell.openPath(path)
@@ -453,7 +634,7 @@ function registerIpc(): void {
     }
     for (const task of [...taskSource.listTasks()].filter((item) => item.sessionId === sessionId)) {
       try {
-        taskSource.deleteTask(task.id)
+        taskSource.deleteTask(task.id, false)
       } catch {
         // 忽略单个任务删除失败
       }
@@ -474,7 +655,19 @@ function registerIpc(): void {
     return buildState()
   })
 
-  ipcMain.handle('terminal:start', async (_event, input: TerminalStartInput) => terminalManager.start(input))
+  ipcMain.handle('terminal:start', async (_event, input: TerminalStartInput) => {
+    const info = await terminalManager.start(input)
+    if (input.taskId && info.sessionId) {
+      try {
+        taskSource.linkSession(input.taskId, info.sessionId)
+        await store.save()
+        broadcast('state:updated', buildState())
+      } catch (error) {
+        console.warn('[terminal] 关联任务会话失败:', error)
+      }
+    }
+    return info
+  })
   ipcMain.handle('terminal:list', async () => terminalManager.list())
   ipcMain.handle('terminal:write', async (_event, id: string, data: string) => {
     terminalManager.write(id, data)

@@ -198,6 +198,52 @@ export interface ArchivedSessionRecord {
   completedTaskCount: number
 }
 
+export interface DirectoryEntry {
+  name: string
+  path: string
+  isDir: boolean
+}
+
+export interface AppSettings {
+  defaultView: 'dashboard' | 'tasks' | 'sessions'
+  defaultTaskView: 'list' | 'board'
+  autoAnalyze: boolean
+}
+
+export interface AnalysisFeedbackEvent {
+  id: string
+  type: 'delete' | 'edit'
+  taskId: string
+  taskTitle: string
+  description?: string
+  sessionId?: string
+  projectId?: string | null
+  statusId?: string
+  field?: 'title' | 'description' | 'status'
+  before?: string
+  after?: string
+  at: string
+}
+
+export interface AnalysisRule {
+  id: string
+  text: string
+  enabled: boolean
+  sourceCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AnalysisFeedbackState {
+  events: AnalysisFeedbackEvent[]
+  rules: AnalysisRule[]
+  revision: number
+  lastConsolidatedRevision: number
+  merging: boolean
+  lastMergeAt?: string
+  lastMergeError?: string
+}
+
 export interface AppState {
   projects: Project[]
   sessions: SessionInfo[]
@@ -210,6 +256,11 @@ export interface AppState {
   claudeRoots: string[]
   analysisPending: number
   analysisRunning: boolean
+  settings: AppSettings
+  analysisFeedback: AnalysisFeedbackState
+  dataFilePath: string
+  archiveDir: string
+  appVersion: string
 }
 
 export interface ProjectInput {
@@ -225,6 +276,7 @@ export interface TerminalStartInput {
   initialPrompt?: string
   title?: string
   projectId?: string | null
+  taskId?: string
 }
 
 export interface TerminalTabInfo {
@@ -232,6 +284,7 @@ export interface TerminalTabInfo {
   title: string
   cwd: string
   resumeSessionId?: string
+  sessionId?: string
   status: 'running' | 'exited'
   exitCode?: number
   startedAt: string
@@ -347,6 +400,16 @@ export interface HarnessConsoleApi {
   rescan(): Promise<AppState>
   saveProject(input: ProjectInput): Promise<AppState>
   pickLocalDirectory(): Promise<string | null>
+  listDirectory(path: string): Promise<DirectoryEntry[]>
+  createEntry(parentDir: string, name: string, kind: 'file' | 'folder'): Promise<string>
+  renameEntry(path: string, newName: string): Promise<string>
+  deleteEntry(path: string): Promise<void>
+  duplicateEntry(path: string): Promise<string>
+  updateSettings(patch: Partial<AppSettings>): Promise<AppState>
+  updateAnalysisRule(id: string, patch: { text?: string; enabled?: boolean }): Promise<AppState>
+  deleteAnalysisRule(id: string): Promise<AppState>
+  regenerateAnalysisRules(): Promise<AppState>
+  clearAnalysisFeedback(): Promise<AppState>
   removeProject(id: string): Promise<AppState>
   createTask(input: TaskCreateInput): Promise<AppState>
   updateTask(id: string, patch: TaskUpdateInput): Promise<AppState>

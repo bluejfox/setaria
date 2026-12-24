@@ -1,6 +1,10 @@
 import { promises as fs } from 'node:fs'
 import { dirname } from 'node:path'
 import type {
+  AnalysisFeedbackEvent,
+  AnalysisFeedbackState,
+  AnalysisRule,
+  AppSettings,
   ArchivedSessionRecord,
   Project,
   SessionAnalysisRecord,
@@ -32,6 +36,85 @@ interface DataFile {
   deletedTaskIds?: string[]
   sessionAnalyses?: Record<string, SessionAnalysisRecord>
   archivedSessions?: Record<string, ArchivedSessionRecord>
+  settings?: unknown
+  analysisFeedback?: unknown
+  ignoredProjectPaths?: unknown
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  defaultView: 'dashboard',
+  defaultTaskView: 'list',
+  autoAnalyze: true
+}
+
+function normalizeSettings(raw: unknown): AppSettings {
+  const value = (raw && typeof raw === 'object' ? raw : {}) as any
+  return {
+    defaultView: ['dashboard', 'tasks', 'sessions'].includes(value.defaultView)
+      ? value.defaultView
+      : DEFAULT_SETTINGS.defaultView,
+    defaultTaskView: ['list', 'board'].includes(value.defaultTaskView)
+      ? value.defaultTaskView
+      : DEFAULT_SETTINGS.defaultTaskView,
+    autoAnalyze: typeof value.autoAnalyze === 'boolean' ? value.autoAnalyze : DEFAULT_SETTINGS.autoAnalyze
+  }
+}
+
+function normalizeFeedback(raw: unknown): AnalysisFeedbackState {
+  const value = (raw && typeof raw === 'object' ? raw : {}) as any
+  const events: AnalysisFeedbackEvent[] = []
+  if (Array.isArray(value.events)) {
+    for (const item of value.events) {
+      if (!item || typeof item !== 'object') continue
+      const event = item as any
+      if (!['delete', 'edit'].includes(event.type)) continue
+      if (typeof event.taskTitle !== 'string' || !event.taskTitle.trim()) continue
+      events.push({
+        id: typeof event.id === 'string' && event.id ? event.id : `f-${Math.random().toString(36).slice(2, 10)}`,
+        type: event.type,
+        taskId: typeof event.taskId === 'string' ? event.taskId : '',
+        taskTitle: event.taskTitle.trim(),
+        description: typeof event.description === 'string' ? event.description : undefined,
+        sessionId: typeof event.sessionId === 'string' ? event.sessionId : undefined,
+        projectId: typeof event.projectId === 'string' ? event.projectId : null,
+        statusId: typeof event.statusId === 'string' ? event.statusId : undefined,
+        field: ['title', 'description', 'status'].includes(event.field) ? event.field : undefined,
+        before: typeof event.before === 'string' ? event.before : undefined,
+        after: typeof event.after === 'string' ? event.after : undefined,
+        at: typeof event.at === 'string' ? event.at : new Date().toISOString()
+      })
+    }
+  }
+  const rules: AnalysisRule[] = []
+  if (Array.isArray(value.rules)) {
+    for (const item of value.rules) {
+      if (!item || typeof item !== 'object') continue
+      const rule = item as any
+      const text = typeof rule.text === 'string' ? rule.text.trim() : ''
+      if (!text) continue
+      rules.push({
+        id: typeof rule.id === 'string' && rule.id ? rule.id : `r-${Math.random().toString(36).slice(2, 8)}`,
+        text,
+        enabled: rule.enabled !== false,
+        sourceCount: typeof rule.sourceCount === 'number' ? Math.max(0, Math.floor(rule.sourceCount)) : 0,
+        createdAt: typeof rule.createdAt === 'string' ? rule.createdAt : new Date().toISOString(),
+        updatedAt: typeof rule.updatedAt === 'string' ? rule.updatedAt : new Date().toISOString()
+      })
+    }
+  }
+  const revision = typeof value.revision === 'number' && value.revision >= 0 ? Math.floor(value.revision) : 0
+  return {
+    events,
+    rules,
+    revision,
+    lastConsolidatedRevision:
+      typeof value.lastConsolidatedRevision === 'number' && value.lastConsolidatedRevision >= 0
+        ? Math.floor(value.lastConsolidatedRevision)
+        : 0,
+    merging: false,
+    lastMergeAt: typeof value.lastMergeAt === 'string' ? value.lastMergeAt : undefined,
+    lastMergeError: typeof value.lastMergeError === 'string' ? value.lastMergeError : undefined
+  }
 }
 
 function normalizeColumns(raw: unknown): TaskColumn[] {
@@ -139,8 +222,15 @@ export class Store {
   deletedTaskIds: string[] = []
   sessionAnalyses: Record<string, SessionAnalysisRecord> = {}
   archivedSessions: Record<string, ArchivedSessionRecord> = {}
+  settings: AppSettings = { ...DEFAULT_SETTINGS }
+  analysisFeedback: AnalysisFeedbackState = normalizeFeedback(null)
+  ignoredProjectPaths: string[] = []
 
   constructor(private readonly file: string) {}
+
+  get filePath(): string {
+    return this.file
+  }
 
   async load(): Promise<void> {
     let data: DataFile = {}
@@ -219,6 +309,11 @@ export class Store {
       }
     }
     this.archivedSessions = archived
+    this.settings = normalizeSettings(data.settings)
+    this.analysisFeedback = normalizeFeedback(data.analysisFeedback)
+    this.ignoredProjectPaths = Array.isArray(data.ignoredProjectPaths)
+      ? data.ignoredProjectPaths.filter((item): item is string => typeof item === 'string')
+      : []
   }
 
   private migrateTask(raw: unknown, fallbackNumber: number): TaskItem {
@@ -291,7 +386,13 @@ export class Store {
       nextTaskNumber: this.nextTaskNumber,
       deletedTaskIds: this.deletedTaskIds,
       sessionAnalyses: this.sessionAnalyses,
-      archivedSessions: this.archivedSessions
+      archivedSessions: this.archivedSessions,
+      settings: this.settings,
+      analysisFeedback: {
+        ...this.analysisFeedback,
+        merging: false
+      },
+      ignoredProjectPaths: this.ignoredProjectPaths
     }
     const tmp = `${this.file}.tmp`
     await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8')

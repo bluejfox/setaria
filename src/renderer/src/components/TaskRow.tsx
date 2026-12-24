@@ -3,6 +3,7 @@ import { projectById, useAppStore } from '@/store'
 import { HARNESS_STATUS_LABEL, formatTime } from '@/lib/format'
 import { columnStyle, dueMeta, isClosedStatus, priorityMeta } from '@/lib/task'
 import { EditableTaskTitle } from './EditableTaskTitle'
+import { Select } from './Select'
 
 export function TaskRow({ task, showProject = true }: { task: TaskItem; showProject?: boolean }) {
   const state = useAppStore((s) => s.state)
@@ -21,19 +22,19 @@ export function TaskRow({ task, showProject = true }: { task: TaskItem; showProj
       className="group flex cursor-pointer items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover/40"
       onClick={() => openTask(task.id)}
     >
-      <select
-        value={task.statusId}
+      <div
+        className="shrink-0"
         onClick={(event) => event.stopPropagation()}
-        onChange={(event) => void updateTask(task.id, { statusId: event.target.value })}
-        className={`mt-px h-6 shrink-0 cursor-pointer appearance-none rounded-md px-1.5 text-[11.5px] font-medium outline-none transition-colors hover:bg-hover ${style.text}`}
-        title="状态"
+        onMouseDown={(event) => event.stopPropagation()}
       >
-        {state.taskColumns.map((column) => (
-          <option key={column.id} value={column.id} className="bg-panel2 text-ink">
-            {column.name}
-          </option>
-        ))}
-      </select>
+        <Select
+          value={task.statusId}
+          onChange={(value) => void updateTask(task.id, { statusId: value })}
+          options={state.taskColumns.map((column) => ({ value: column.id, label: column.name }))}
+          className={`mt-px h-6 rounded-md px-1.5 text-[11.5px] font-medium transition-colors hover:bg-hover ${style.text}`}
+          title="状态"
+        />
+      </div>
 
       <div className="min-w-0 flex-1">
         <div className="flex items-start gap-2">

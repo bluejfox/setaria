@@ -76,7 +76,7 @@ export function SessionsView({ unassignedOnly = false }: { unassignedOnly?: bool
   }
 
   return (
-    <div className="mx-auto flex max-w-[1100px] flex-col gap-4 px-6 py-5">
+    <div className="flex w-full min-w-0 flex-col gap-4 px-[10px] py-5">
       <div className="flex items-center gap-3">
         <div className="relative w-[260px]">
           <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
