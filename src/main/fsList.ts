@@ -64,3 +64,96 @@ export async function duplicateEntry(path: string): Promise<string> {
   }
   throw new Error('无法生成副本名称')
 }
+
+export interface ReadFilePreviewResult {
+  ok: boolean
+  kind: 'text' | 'image' | 'pdf' | 'binary' | 'tooLarge' | 'error'
+  size?: number
+  mtimeMs?: number
+  content?: string
+  dataUrl?: string
+  mime?: string
+  error?: string
+}
+
+export interface WriteFileTextResult {
+  ok: boolean
+  conflict?: boolean
+  mtimeMs?: number
+  error?: string
+}
+
+const IMAGE_MIMES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  svg: 'image/svg+xml',
+  avif: 'image/avif'
+}
+
+export async function readFilePreview(path: string): Promise<ReadFilePreviewResult> {
+  try {
+    const stat = await fs.stat(path)
+    if (!stat.isFile()) return { ok: false, kind: 'error', error: '不是文件' }
+    const ext = path.includes('.') ? path.slice(path.lastIndexOf('.') + 1).toLowerCase() : ''
+    const imageMime = IMAGE_MIMES[ext]
+    if (imageMime) {
+      if (stat.size > 20 * 1024 * 1024) return { ok: false, kind: 'tooLarge', size: stat.size, error: '文件过大，无法预览' }
+      const data = await fs.readFile(path)
+      return {
+        ok: true,
+        kind: 'image',
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        mime: imageMime,
+        dataUrl: `data:${imageMime};base64,${data.toString('base64')}`
+      }
+    }
+    if (ext === 'pdf') {
+      if (stat.size > 20 * 1024 * 1024) return { ok: false, kind: 'tooLarge', size: stat.size, error: '文件过大，无法预览' }
+      const data = await fs.readFile(path)
+      return {
+        ok: true,
+        kind: 'pdf',
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        mime: 'application/pdf',
+        dataUrl: `data:application/pdf;base64,${data.toString('base64')}`
+      }
+    }
+    if (stat.size > 2 * 1024 * 1024) {
+      return { ok: false, kind: 'tooLarge', size: stat.size, mtimeMs: stat.mtimeMs, error: '文本文件超过 2MB，无法预览' }
+    }
+    const buffer = await fs.readFile(path)
+    if (buffer.subarray(0, Math.min(buffer.length, 8000)).includes(0)) {
+      return { ok: false, kind: 'binary', size: stat.size, mtimeMs: stat.mtimeMs, error: '二进制文件，无法预览' }
+    }
+    return { ok: true, kind: 'text', size: stat.size, mtimeMs: stat.mtimeMs, content: buffer.toString('utf8') }
+  } catch (error) {
+    return { ok: false, kind: 'error', error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+
+export async function writeFileText(
+  path: string,
+  content: string,
+  expectedMtimeMs?: number
+): Promise<WriteFileTextResult> {
+  try {
+    const stat = await fs.stat(path)
+    if (!stat.isFile()) return { ok: false, error: '不是文件' }
+    if (typeof expectedMtimeMs === 'number' && Math.abs(stat.mtimeMs - expectedMtimeMs) > 1) {
+      return { ok: false, conflict: true, mtimeMs: stat.mtimeMs, error: '文件已在磁盘上被修改' }
+    }
+    await fs.writeFile(path, content, 'utf8')
+    const next = await fs.stat(path)
+    return { ok: true, mtimeMs: next.mtimeMs }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}

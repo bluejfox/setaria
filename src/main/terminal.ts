@@ -78,6 +78,14 @@ export class TerminalManager {
     return { ...info }
   }
 
+  update(id: string, patch: { title?: string; pinned?: boolean }): TerminalTabInfo | null {
+    const item = this.items.get(id)
+    if (!item) return null
+    if (patch.title !== undefined) item.info.title = patch.title
+    if (patch.pinned !== undefined) item.info.pinned = patch.pinned
+    return { ...item.info }
+  }
+
   write(id: string, data: string): void {
     const item = this.items.get(id)
     if (item && item.info.status === 'running') item.pty.write(data)

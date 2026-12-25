@@ -1,46 +1,100 @@
-import type { TaskItem } from '@shared/types'
-import { projectById, useAppStore } from '@/store'
+import { memo, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Check } from 'lucide-react'
+import type { TaskColumn, TaskItem } from '@shared/types'
+import { useAppStore } from '@/store'
 import { HARNESS_STATUS_LABEL, formatTime } from '@/lib/format'
 import { columnStyle, dueMeta, isClosedStatus, priorityMeta } from '@/lib/task'
 import { EditableTaskTitle } from './EditableTaskTitle'
-import { Select } from './Select'
 
-export function TaskRow({ task, showProject = true }: { task: TaskItem; showProject?: boolean }) {
-  const state = useAppStore((s) => s.state)
-  const updateTask = useAppStore((s) => s.updateTask)
-  const openTask = useAppStore((s) => s.openTask)
-  const openSession = useAppStore((s) => s.openSession)
+function TaskStatusMenu({
+  task,
+  columns,
+  className
+}: {
+  task: TaskItem
+  columns: TaskColumn[]
+  className: string
+}) {
+  const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
 
-  if (!state) return null
-  const project = projectById(state.projects, task.projectId)
-  const style = columnStyle(state.taskColumns, task.statusId)
+  return (
+    <div
+      className="shrink-0"
+      onClick={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
+    >
+      <button
+        className={`inline-flex h-6 items-center rounded-md px-1.5 text-[11.5px] font-medium transition-colors hover:bg-hover ${className}`}
+        title="状态"
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          setPosition(position ? null : { left: rect.left, top: rect.bottom + 4 })
+        }}
+      >
+        {columns.find((column) => column.id === task.statusId)?.name ?? task.statusId}
+      </button>
+      {position &&
+        createPortal(
+          <>
+            <div className="fixed inset-0 z-[80]" onClick={() => setPosition(null)} />
+            <div
+              className="fixed z-[90] min-w-[132px] rounded-lg border border-line-strong bg-panel2 p-1 shadow-[0_16px_36px_rgba(0,0,0,0.45)]"
+              style={{ left: position.left, top: position.top }}
+            >
+              {columns.map((column) => {
+                const optionStyle = columnStyle(columns, column.id)
+                const active = column.id === task.statusId
+                return (
+                  <button
+                    key={column.id}
+                    className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+                    onClick={() => {
+                      setPosition(null)
+                      if (!active) void useAppStore.getState().updateTask(task.id, { statusId: column.id })
+                    }}
+                  >
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${optionStyle.dot}`} />
+                    <span className={`min-w-0 flex-1 truncate ${optionStyle.text}`}>{column.name}</span>
+                    {active && <Check size={12} className="shrink-0 text-faint" />}
+                  </button>
+                )
+              })}
+            </div>
+          </>,
+          document.body
+        )}
+    </div>
+  )
+}
+
+export const TaskRow = memo(function TaskRow({
+  task,
+  columns,
+  projectName,
+  showProject = true
+}: {
+  task: TaskItem
+  columns: TaskColumn[]
+  projectName?: string
+  showProject?: boolean
+}) {
+  const style = columnStyle(columns, task.statusId)
   const due = dueMeta(task.dueDate, isClosedStatus(task.statusId))
   const priority = priorityMeta(task.priority)
+  const openTask = () => useAppStore.getState().openTask(task.id)
+  const openSession = () => useAppStore.getState().openSession(task.sessionId)
 
   return (
     <div
       className="group flex cursor-pointer items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover/40"
-      onClick={() => openTask(task.id)}
+      onClick={openTask}
     >
-      <div
-        className="shrink-0"
-        onClick={(event) => event.stopPropagation()}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <Select
-          value={task.statusId}
-          onChange={(value) => void updateTask(task.id, { statusId: value })}
-          options={state.taskColumns.map((column) => ({ value: column.id, label: column.name }))}
-          className={`mt-px h-6 rounded-md px-1.5 text-[11.5px] font-medium transition-colors hover:bg-hover ${style.text}`}
-          title="状态"
-        />
-      </div>
+      <TaskStatusMenu task={task} columns={columns} className={style.text} />
 
       <div className="min-w-0 flex-1">
         <div className="flex items-start gap-2">
-          <div
-            className="flex min-w-0 flex-1 items-center text-left text-[13px] font-medium leading-5 text-ink transition-colors hover:text-link"
-          >
+          <div className="flex min-w-0 flex-1 items-center text-left text-[13px] font-medium leading-5 text-ink transition-colors hover:text-link">
             <span className="mr-1.5 shrink-0 font-mono text-[11px] font-normal text-faint">#{task.number}</span>
             <EditableTaskTitle task={task} className="flex-1" />
           </div>
@@ -61,7 +115,7 @@ export function TaskRow({ task, showProject = true }: { task: TaskItem; showProj
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-faint">
           {showProject && (
             <>
-              <span>{project?.name ?? '未归类'}</span>
+              <span>{projectName ?? '未归类'}</span>
               <span>·</span>
             </>
           )}
@@ -78,7 +132,7 @@ export function TaskRow({ task, showProject = true }: { task: TaskItem; showProj
                 className="max-w-[200px] truncate transition-colors hover:text-link"
                 onClick={(event) => {
                   event.stopPropagation()
-                  openSession(task.sessionId)
+                  openSession()
                 }}
                 title={`会话：${task.sessionTitle}`}
               >
@@ -99,4 +153,4 @@ export function TaskRow({ task, showProject = true }: { task: TaskItem; showProj
       </div>
     </div>
   )
-}
+})

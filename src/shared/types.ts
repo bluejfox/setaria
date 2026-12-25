@@ -93,6 +93,7 @@ export interface TaskCreateInput {
   priority?: TaskPriority
   tags?: string[]
   dueDate?: string | null
+  sessionId?: string | null
 }
 
 export interface TaskUpdateInput {
@@ -104,6 +105,7 @@ export interface TaskUpdateInput {
   tags?: string[]
   dueDate?: string | null
   beforeTaskId?: string | null
+  sessionId?: string | null
 }
 
 export interface Project {
@@ -204,6 +206,24 @@ export interface DirectoryEntry {
   isDir: boolean
 }
 
+export interface FilePreviewResult {
+  ok: boolean
+  kind: 'text' | 'image' | 'pdf' | 'binary' | 'tooLarge' | 'error'
+  size?: number
+  mtimeMs?: number
+  content?: string
+  dataUrl?: string
+  mime?: string
+  error?: string
+}
+
+export interface WriteFileResult {
+  ok: boolean
+  conflict?: boolean
+  mtimeMs?: number
+  error?: string
+}
+
 export interface AppSettings {
   defaultView: 'dashboard' | 'tasks' | 'sessions'
   defaultTaskView: 'list' | 'board'
@@ -289,6 +309,7 @@ export interface TerminalTabInfo {
   exitCode?: number
   startedAt: string
   projectId?: string | null
+  pinned?: boolean
 }
 
 export interface AcpStartInput {
@@ -401,6 +422,8 @@ export interface HarnessConsoleApi {
   saveProject(input: ProjectInput): Promise<AppState>
   pickLocalDirectory(): Promise<string | null>
   listDirectory(path: string): Promise<DirectoryEntry[]>
+  readFilePreview(path: string): Promise<FilePreviewResult>
+  writeFileText(path: string, content: string, expectedMtimeMs?: number): Promise<WriteFileResult>
   createEntry(parentDir: string, name: string, kind: 'file' | 'folder'): Promise<string>
   renameEntry(path: string, newName: string): Promise<string>
   deleteEntry(path: string): Promise<void>
@@ -419,6 +442,7 @@ export interface HarnessConsoleApi {
   deleteTask(id: string): Promise<AppState>
   saveTaskColumns(columns: TaskColumn[]): Promise<AppState>
   openPath(path: string): Promise<void>
+  openExternal(url: string): Promise<void>
   showItemInFolder(path: string): Promise<void>
   gitChanges(repoPath: string): Promise<GitChangesResult>
   gitCommitDetail(repoPath: string, hash: string, fallbackCwd?: string): Promise<GitCommitDetailResult>
@@ -433,11 +457,15 @@ export interface HarnessConsoleApi {
     sessionId: string,
     filePath: string
   ): Promise<{ ok: boolean; events: SessionFileChangeEvent[]; error?: string }>
+  sessionFileHistories(
+    sessionId: string
+  ): Promise<{ ok: boolean; files: Array<{ path: string; events: SessionFileChangeEvent[] }>; error?: string }>
   sessionArchive(sessionId: string): Promise<AppState>
   sessionDelete(sessionId: string): Promise<AppState>
   sessionRestore(sessionId: string): Promise<AppState>
 
   terminalStart(input: TerminalStartInput): Promise<TerminalTabInfo>
+  terminalUpdate(id: string, patch: { title?: string; pinned?: boolean }): Promise<TerminalTabInfo | null>
   terminalList(): Promise<TerminalTabInfo[]>
   terminalWrite(id: string, data: string): Promise<void>
   terminalResize(id: string, cols: number, rows: number): Promise<void>

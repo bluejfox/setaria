@@ -35,6 +35,53 @@ describe('analysis feedback', () => {
     )
   })
 
+  it('createTask 关联已有会话时写入会话信息并沿用会话项目', () => {
+    const store = new Store('/tmp/setaria-create-link-test.json')
+    store.projects = [{ id: 'p-demo', name: 'Demo', repoPaths: ['/tmp/demo-repo'], createdAt: new Date().toISOString() }]
+    const source = new LocalTaskSource(store)
+    const task = source.createTask(
+      { title: '继续排查问题' },
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        title: '历史排查会话',
+        cwd: '/tmp/demo-repo',
+        projectId: 'p-demo'
+      }
+    )
+    expect(task.sessionId).toBe('22222222-2222-4222-8222-222222222222')
+    expect(task.sessionTitle).toBe('历史排查会话')
+    expect(task.sessionCwd).toBe('/tmp/demo-repo')
+    expect(task.origin).toBe('manual')
+    expect(task.projectId).toBe('p-demo')
+  })
+
+  it('未关联会话的任务可在更新时补充关联，已关联后可重新关联', () => {
+    const store = new Store('/tmp/setaria-update-link-test.json')
+    store.projects = [{ id: 'p-demo', name: 'Demo', repoPaths: ['/tmp/demo-repo'], createdAt: new Date().toISOString() }]
+    const source = new LocalTaskSource(store)
+    const task = source.createTask({ title: '后续补充关联' })
+    const linked = {
+      id: '33333333-3333-4333-8333-333333333333',
+      title: '历史会话',
+      cwd: '/tmp/demo-repo',
+      projectId: 'p-demo'
+    }
+    source.updateTask(task.id, { sessionId: linked.id }, linked)
+    expect(task.sessionId).toBe(linked.id)
+    expect(task.sessionTitle).toBe('历史会话')
+    expect(task.sessionCwd).toBe('/tmp/demo-repo')
+    expect(task.projectId).toBe('p-demo')
+    expect(task.activity.some((item) => item.text.includes('关联会话：历史会话'))).toBe(true)
+    source.updateTask(
+      task.id,
+      { sessionId: '44444444-4444-4444-8444-444444444444' },
+      { ...linked, id: '44444444-4444-4444-8444-444444444444', title: '另一个会话' }
+    )
+    expect(task.sessionId).toBe('44444444-4444-4444-8444-444444444444')
+    expect(task.sessionTitle).toBe('另一个会话')
+    expect(task.activity.some((item) => item.text.includes('更换关联会话：历史会话 → 另一个会话'))).toBe(true)
+  })
+
   it('提示词包含启用规则与最近反馈示例', () => {
     const prompt = buildFeedbackPrompt(
       [

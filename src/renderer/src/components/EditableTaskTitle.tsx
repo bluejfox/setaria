@@ -12,7 +12,6 @@ export function EditableTaskTitle({
   className?: string
   onEditingChange?: (editing: boolean) => void
 }) {
-  const updateTask = useAppStore((s) => s.updateTask)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(task.title)
 
@@ -25,7 +24,7 @@ export function EditableTaskTitle({
   const finish = (save: boolean) => {
     if (save) {
       const value = draft.trim()
-      if (value && value !== task.title) void updateTask(task.id, { title: value })
+      if (value && value !== task.title) void useAppStore.getState().updateTask(task.id, { title: value })
     }
     setEditing(false)
     onEditingChange?.(false)

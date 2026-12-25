@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
+  ArrowLeft,
   ChevronDown,
   ChevronRight,
   Copy,
   Eye,
+  ExternalLink,
   EyeOff,
   File,
   FilePlus,
+  FileText,
   Folder,
   FolderOpen,
   FolderPlus,
+  History,
   ListTodo,
+  Loader2,
   Files,
   PanelRightClose,
   Pencil,
@@ -18,10 +23,13 @@ import {
   SquareTerminal,
   Trash2
 } from 'lucide-react'
-import type { DirectoryEntry } from '@shared/types'
+import type { DirectoryEntry, SessionFileChangeEvent } from '@shared/types'
 import type { TaskPriority } from '@shared/types'
 import { useAppStore } from '@/store'
 import { PRIORITY_OPTIONS, columnStyle, dueMeta, priorityMeta } from '@/lib/task'
+import { formatTime } from '@/lib/format'
+import { DiffLines } from '@/components/DiffView'
+import { CommitRow } from '@/components/SessionDrawer'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -35,7 +43,7 @@ import {
   ContextMenuTrigger
 } from '@/components/ContextMenu'
 
-type SidebarTab = 'tasks' | 'files'
+type SidebarTab = 'tasks' | 'files' | 'history'
 
 export function WorkspaceSidebar({ cwd, sessionId, projectId }: { cwd: string; sessionId?: string; projectId?: string | null }) {
   const state = useAppStore((s) => s.state)
@@ -43,10 +51,12 @@ export function WorkspaceSidebar({ cwd, sessionId, projectId }: { cwd: string; s
   const updateTask = useAppStore((s) => s.updateTask)
   const deleteTask = useAppStore((s) => s.deleteTask)
   const openTerminalTab = useAppStore((s) => s.openTerminalTab)
+  const openFileTab = useAppStore((s) => s.openFileTab)
   const notify = useAppStore((s) => s.notify)
-  const [tab, setTab] = useState<SidebarTab>(() =>
-    localStorage.getItem('setaria.workspaceSidebarTab') === 'files' ? 'files' : 'tasks'
-  )
+  const [tab, setTab] = useState<SidebarTab>(() => {
+    const saved = localStorage.getItem('setaria.workspaceSidebarTab')
+    return saved === 'files' || saved === 'history' ? saved : 'tasks'
+  })
   const [open, setOpen] = useState(() => localStorage.getItem('setaria.workspaceSidebarOpen') !== '0')
   const [width, setWidth] = useState(() => {
     const saved = Number(localStorage.getItem('setaria.workspaceSidebarWidth'))
@@ -54,9 +64,18 @@ export function WorkspaceSidebar({ cwd, sessionId, projectId }: { cwd: string; s
   })
   const [cache, setCache] = useState<Record<string, DirectoryEntry[]>>({})
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [selectedPath, setSelectedPath] = useState<string | null>(null)
   const [loading, setLoading] = useState<Set<string>>(new Set())
   const [fileError, setFileError] = useState('')
   const [showHidden, setShowHidden] = useState(false)
+  const [historyData, setHistoryData] = useState<{
+    loading: boolean
+    files: Array<{ path: string; events: SessionFileChangeEvent[] }>
+    error?: string
+  } | null>(null)
+  const [expandedHistory, setExpandedHistory] = useState<Set<string>>(new Set())
+  const [historyMode, setHistoryMode] = useState<'files' | 'git'>('files')
+  const [collapsedHistoryRepos, setCollapsedHistoryRepos] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
     localStorage.setItem('setaria.workspaceSidebarTab', tab)
@@ -88,9 +107,14 @@ export function WorkspaceSidebar({ cwd, sessionId, projectId }: { cwd: string; s
   useEffect(() => {
     setCache({})
     setExpanded(new Set())
+    setSelectedPath(null)
     setFileError('')
+    setHistoryData(null)
+    setExpandedHistory(new Set())
+    setHistoryMode('files')
+    setCollapsedHistoryRepos({})
     if (cwd) void loadDir(cwd)
-  }, [cwd, loadDir])
+  }, [cwd, loadDir, sessionId])
 
   const toggleDir = async (path: string) => {
     if (expanded.has(path)) {
@@ -173,10 +197,58 @@ export function WorkspaceSidebar({ cwd, sessionId, projectId }: { cwd: string; s
     if (entry.isDir) void window.api.openPath(entry.path)
     else void window.api.showItemInFolder(entry.path)
   }
+  const loadHistory = async () => {
+    if (!sessionId) {
+      setHistoryData({ loading: false, files: [] })
+      return
+    }
+    setHistoryData((prev) => ({ loading: true, files: prev?.files ?? [] }))
+    try {
+      const res = await window.api.sessionFileHistories(sessionId)
+      setHistoryData({
+        loading: false,
+        files: res.ok ? res.files : [],
+        error: res.ok ? undefined : res.error || '读取文件修改历史失败'
+      })
+    } catch (error) {
+      setHistoryData({
+        loading: false,
+        files: [],
+        error: error instanceof Error ? error.message : String(error)
+      })
+    }
+  }
+  const openFileHistory = (entry: DirectoryEntry) => {
+    if (!sessionId) return
+    setSelectedPath(entry.path)
+    setTab('history')
+    setHistoryMode('files')
+    setExpandedHistory((prev) => new Set(prev).add(entry.path))
+  }
+  useEffect(() => {
+    if (tab === 'history') void loadHistory()
+  }, [tab, sessionId])
+
 
   const tasks = sessionId
     ? (state?.tasks ?? []).filter((task) => task.sessionId === sessionId)
     : []
+  const activeSession = sessionId ? state?.sessions.find((session) => session.id === sessionId) : undefined
+  const sessionCommits = activeSession?.commits ?? []
+  const commitGroups: Array<{ name: string; commits: typeof sessionCommits; roots: string[] }> = []
+  const groupByRepo = new Map<string, { name: string; commits: typeof sessionCommits; roots: string[] }>()
+  for (const commit of sessionCommits) {
+    const name = commit.repoName || '未知仓库'
+    let group = groupByRepo.get(name)
+    if (!group) {
+      group = { name, commits: [], roots: [] }
+      groupByRepo.set(name, group)
+      commitGroups.push(group)
+    }
+    group.commits.push(commit)
+    const root = commit.repoRoot || commit.repoPath
+    if (root && !group.roots.includes(root)) group.roots.push(root)
+  }
 
   if (!state) return null
 
@@ -219,14 +291,22 @@ export function WorkspaceSidebar({ cwd, sessionId, projectId }: { cwd: string; s
           <ContextMenuTrigger asChild>
             <div>
               <div
-                className="group flex h-7 items-center gap-1 pr-1 text-[12px] text-muted transition-colors hover:bg-hover/50"
+                className={`group flex h-7 items-center gap-1 rounded pr-1 text-[12px] transition-colors ${
+                  selectedPath === entry.path
+                    ? 'bg-hover text-ink'
+                    : 'text-muted hover:bg-hover/50 hover:text-ink'
+                }`}
                 style={{ paddingLeft: 8 + depth * 12 }}
+                onContextMenu={() => setSelectedPath(entry.path)}
               >
                 {entry.isDir ? (
                   <button
                     className="flex min-w-0 flex-1 items-center gap-1 text-left"
                     title={entry.path}
-                    onClick={() => void toggleDir(entry.path)}
+                    onClick={() => {
+                      setSelectedPath(entry.path)
+                      void toggleDir(entry.path)
+                    }}
                   >
                     {isExpanded ? (
                       <ChevronDown size={12} className="shrink-0 text-faint" />
@@ -244,9 +324,18 @@ export function WorkspaceSidebar({ cwd, sessionId, projectId }: { cwd: string; s
                 ) : (
                   <>
                     <button
-                      className="flex min-w-0 flex-1 items-center gap-1 pl-[13px] text-left hover:text-ink"
+                      className="flex min-w-0 flex-1 items-center gap-1 pl-[13px] text-left"
                       title={`打开 ${entry.path}`}
-                      onClick={() => void window.api.openPath(entry.path)}
+                      onClick={() => {
+                        setSelectedPath(entry.path)
+                        openFileTab({
+                          cwd,
+                          path: entry.path,
+                          title: entry.name,
+                          projectId,
+                          sessionId
+                        })
+                      }}
                     >
                       <File size={13} strokeWidth={1.7} className="shrink-0 text-faint" />
                       <span className="truncate">{entry.name}</span>
@@ -275,9 +364,31 @@ export function WorkspaceSidebar({ cwd, sessionId, projectId }: { cwd: string; s
             </ContextMenuItem>
             <ContextMenuSeparator />
             {!entry.isDir && (
-              <ContextMenuItem onSelect={() => void window.api.openPath(entry.path)}>
+              <ContextMenuItem
+                onSelect={() =>
+                  openFileTab({
+                    cwd,
+                    path: entry.path,
+                    title: entry.name,
+                    projectId,
+                    sessionId
+                  })
+                }
+              >
                 <File size={13} />
                 打开文件
+              </ContextMenuItem>
+            )}
+            {!entry.isDir && (
+              <ContextMenuItem onSelect={() => void window.api.openPath(entry.path)}>
+                <ExternalLink size={13} />
+                用系统默认应用打开
+              </ContextMenuItem>
+            )}
+            {!entry.isDir && sessionId && (
+              <ContextMenuItem onSelect={() => openFileHistory(entry)}>
+                <History size={13} />
+                修改历史
               </ContextMenuItem>
             )}
             {!entry.isDir && (
@@ -367,6 +478,15 @@ export function WorkspaceSidebar({ cwd, sessionId, projectId }: { cwd: string; s
           >
             <Files size={13} strokeWidth={1.8} />
             文件
+          </button>
+          <button
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] transition-colors ${
+              tab === 'history' ? 'bg-hover font-medium text-ink' : 'text-muted hover:bg-hover/50 hover:text-ink'
+            }`}
+            onClick={() => setTab('history')}
+          >
+            <History size={13} strokeWidth={1.8} />
+            修改历史
           </button>
           <button
             className="ml-auto flex h-7 w-7 items-center justify-center rounded-md text-faint transition-colors hover:bg-hover hover:text-ink"
@@ -486,6 +606,168 @@ export function WorkspaceSidebar({ cwd, sessionId, projectId }: { cwd: string; s
               })
             )}
           </div>
+        ) : tab === 'history' ? (
+          <>
+            <div className="flex shrink-0 items-center gap-0.5 border-b border-line/70 px-1.5 py-1">
+              <button
+                className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11.5px] transition-colors ${
+                  historyMode === 'files' ? 'bg-hover font-medium text-ink' : 'text-muted hover:bg-hover/50 hover:text-ink'
+                }`}
+                onClick={() => setHistoryMode('files')}
+              >
+                <FileText size={12} />
+                文件
+                {historyData && <span className="text-[10px] tabular-nums text-faint">{historyData.files.length}</span>}
+              </button>
+              <button
+                className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11.5px] transition-colors ${
+                  historyMode === 'git' ? 'bg-hover font-medium text-ink' : 'text-muted hover:bg-hover/50 hover:text-ink'
+                }`}
+                onClick={() => setHistoryMode('git')}
+              >
+                <History size={12} />
+                Git
+                <span className="text-[10px] tabular-nums text-faint">{sessionCommits.length}</span>
+              </button>
+              {historyMode === 'files' && (
+                <button
+                  className="ml-auto rounded p-1 text-faint transition-colors hover:bg-hover hover:text-ink"
+                  title="刷新修改历史"
+                  onClick={() => void loadHistory()}
+                >
+                  <RefreshCw size={12} className={historyData?.loading ? 'animate-spin' : ''} />
+                </button>
+              )}
+            </div>
+            {historyMode === 'files' ? (
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {!sessionId ? (
+                  <div className="px-3 py-6 text-center text-[11.5px] text-faint">
+                    该工作区没有关联会话，无法查看文件修改历史
+                  </div>
+                ) : historyData?.loading && historyData.files.length === 0 ? (
+                  <div className="flex items-center justify-center gap-1.5 py-6 text-[11.5px] text-faint">
+                    <Loader2 size={12} className="animate-spin" />
+                    正在读取修改历史…
+                  </div>
+                ) : historyData?.error ? (
+                  <div className="px-3 py-3 text-[11.5px] text-bad">{historyData.error}</div>
+                ) : !historyData || historyData.files.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-[11.5px] text-faint">
+                    该会话没有记录文件编辑差异
+                  </div>
+                ) : (
+                  historyData.files.map((file) => {
+                    const open = expandedHistory.has(file.path)
+                    const latest = file.events[0]?.ts
+                    return (
+                      <div key={file.path} className="border-b border-line/60 last:border-b-0">
+                        <button
+                          className="flex w-full items-center gap-1.5 px-2 py-2 text-left transition-colors hover:bg-hover/50"
+                          onClick={() =>
+                            setExpandedHistory((prev) => {
+                              const next = new Set(prev)
+                              if (next.has(file.path)) next.delete(file.path)
+                              else next.add(file.path)
+                              return next
+                            })
+                          }
+                        >
+                          {open ? (
+                            <ChevronDown size={12} className="shrink-0 text-faint" />
+                          ) : (
+                            <ChevronRight size={12} className="shrink-0 text-faint" />
+                          )}
+                          <FileText size={12} className="shrink-0 text-faint" />
+                          <span
+                            className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink"
+                            title={file.path}
+                          >
+                            {relativePath(file.path)}
+                          </span>
+                          <span className="shrink-0 text-[10.5px] text-faint">{file.events.length} 次</span>
+                        </button>
+                        <div className="flex items-center gap-2 px-7 pb-1.5 text-[10.5px] text-faint">
+                          <span>最近修改 {latest ? formatTime(latest) : '—'}</span>
+                        </div>
+                        {open && (
+                          <div className="border-t border-line/70 bg-frame/40 px-2 py-2">
+                            {file.events.map((event, index) => (
+                              <div key={index} className="mb-3 last:mb-0">
+                                <div className="mb-1 flex items-center gap-2 text-[10.5px] text-faint">
+                                  <span className="text-muted">{event.tool}</span>
+                                  <span>·</span>
+                                  <span>{formatTime(event.ts)}</span>
+                                  <span className="ml-auto flex items-center gap-1.5">
+                                    {event.additions > 0 && <span className="text-ok">+{event.additions}</span>}
+                                    {event.deletions > 0 && <span className="text-bad">-{event.deletions}</span>}
+                                  </span>
+                                </div>
+                                <div className="max-h-[260px] overflow-auto rounded-md border border-line bg-[#0d0d0f]">
+                                  <DiffLines diff={event.diff} maxLines={400} />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+            ) : (
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {!sessionId ? (
+                  <div className="px-3 py-6 text-center text-[11.5px] text-faint">
+                    该工作区没有关联会话，无法查看 Git 提交
+                  </div>
+                ) : sessionCommits.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-[11.5px] text-faint">
+                    该会话没有记录 Git 提交
+                  </div>
+                ) : (
+                  commitGroups.map((group) => {
+                    const collapsed = !!collapsedHistoryRepos[group.name]
+                    return (
+                      <div key={group.name} className="border-b border-line/60 last:border-b-0">
+                        <button
+                          className="flex h-8 w-full items-center gap-1.5 bg-frame/50 px-2 text-left transition-colors hover:bg-hover/40"
+                          title={group.roots.join('\n')}
+                          onClick={() =>
+                            setCollapsedHistoryRepos((prev) => ({ ...prev, [group.name]: !prev[group.name] }))
+                          }
+                        >
+                          {collapsed ? (
+                            <ChevronRight size={11} className="shrink-0 text-faint" />
+                          ) : (
+                            <ChevronDown size={11} className="shrink-0 text-faint" />
+                          )}
+                          <Folder size={12} strokeWidth={1.8} className="shrink-0 text-faint" />
+                          <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-semibold text-muted">
+                            {group.name}
+                          </span>
+                          <span className="shrink-0 text-[10px] tabular-nums text-faint">
+                            {group.commits.length} 个提交
+                          </span>
+                        </button>
+                        {!collapsed && (
+                          <div className="divide-y divide-line/60">
+                            {group.commits.map((commit) => (
+                              <CommitRow
+                                key={`${commit.repoPath}-${commit.hash}-${commit.committedAt}`}
+                                commit={commit}
+                                sessionCwd={activeSession?.cwd ?? cwd}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+            )}
+          </>
         ) : (
           <>
             <div className="flex shrink-0 items-center gap-1 border-b border-line/70 px-2 py-1.5">

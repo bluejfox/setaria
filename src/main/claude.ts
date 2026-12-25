@@ -626,6 +626,46 @@ function buildFragmentDiff(
   return { diff: capDiffText(diff), additions, deletions }
 }
 
+function buildToolEvents(block: any, label: string, ts: string): SessionFileChangeEvent[] {
+  const input = block.input ?? {}
+  if (block.name === 'Edit') {
+    const oldText = typeof input.old_string === 'string' ? input.old_string : ''
+    const newText = typeof input.new_string === 'string' ? input.new_string : ''
+    if (oldText === newText) return []
+    const built = buildFragmentDiff(label, oldText, newText)
+    return [{ ts, tool: 'Edit', ...built }]
+  }
+  if (block.name === 'Write') {
+    const content = typeof input.content === 'string' ? input.content : ''
+    const built = buildFragmentDiff(label, '', content, true)
+    return [{ ts, tool: 'Write', ...built }]
+  }
+  if (block.name === 'MultiEdit') {
+    const edits = Array.isArray(input.edits) ? input.edits : []
+    let additions = 0
+    let deletions = 0
+    const parts: string[] = []
+    for (const edit of edits) {
+      if (!edit) continue
+      const oldText = typeof edit.old_string === 'string' ? edit.old_string : ''
+      const newText = typeof edit.new_string === 'string' ? edit.new_string : ''
+      const built = buildFragmentDiff(label, oldText, newText)
+      additions += built.additions
+      deletions += built.deletions
+      parts.push(built.diff)
+    }
+    if (parts.length === 0) return []
+    return [{ ts, tool: 'MultiEdit', additions, deletions, diff: capDiffText(parts.join('\n')) }]
+  }
+  if (block.name === 'NotebookEdit') {
+    const content = typeof input.new_source === 'string' ? input.new_source : ''
+    if (!content) return []
+    const built = buildFragmentDiff(label, '', content, true)
+    return [{ ts, tool: 'NotebookEdit', ...built }]
+  }
+  return []
+}
+
 export async function extractFileChanges(
   jsonlFilePath: string,
   targetPath: string,
@@ -648,47 +688,53 @@ export async function extractFileChanges(
     const entryCwd = typeof entry.cwd === 'string' ? entry.cwd : sessionCwd
     for (const block of message.content) {
       if (!block || block.type !== 'tool_use' || !FILE_EDIT_TOOLS.has(block.name)) continue
-      const input = block.input ?? {}
-      const rawPath = String(input.file_path ?? input.notebook_path ?? input.path ?? '')
+      const rawPath = String(block.input?.file_path ?? block.input?.notebook_path ?? block.input?.path ?? '')
       if (!rawPath) continue
       if (normalizeForCompare(rawPath, entryCwd) !== target) continue
       const ts = typeof entry.timestamp === 'string' ? entry.timestamp : ''
-      const label = pathLabelFor(target, sessionCwd)
-      if (block.name === 'Edit') {
-        const oldText = typeof input.old_string === 'string' ? input.old_string : ''
-        const newText = typeof input.new_string === 'string' ? input.new_string : ''
-        if (oldText === newText) continue
-        const built = buildFragmentDiff(label, oldText, newText)
-        events.push({ ts, tool: 'Edit', ...built })
-      } else if (block.name === 'Write') {
-        const content = typeof input.content === 'string' ? input.content : ''
-        const built = buildFragmentDiff(label, '', content, true)
-        events.push({ ts, tool: 'Write', ...built })
-      } else if (block.name === 'MultiEdit') {
-        const edits = Array.isArray(input.edits) ? input.edits : []
-        let additions = 0
-        let deletions = 0
-        const parts: string[] = []
-        for (const edit of edits) {
-          if (!edit) continue
-          const oldText = typeof edit.old_string === 'string' ? edit.old_string : ''
-          const newText = typeof edit.new_string === 'string' ? edit.new_string : ''
-          const built = buildFragmentDiff(label, oldText, newText)
-          additions += built.additions
-          deletions += built.deletions
-          parts.push(built.diff)
-        }
-        if (parts.length > 0) {
-          events.push({ ts, tool: 'MultiEdit', additions, deletions, diff: capDiffText(parts.join('\n')) })
-        }
-      } else if (block.name === 'NotebookEdit') {
-        const content = typeof input.new_source === 'string' ? input.new_source : ''
-        if (content) {
-          const built = buildFragmentDiff(label, '', content, true)
-          events.push({ ts, tool: 'NotebookEdit', ...built })
-        }
-      }
+      events.push(...buildToolEvents(block, pathLabelFor(target, sessionCwd), ts))
     }
   }
   return events
+}
+
+export async function extractAllFileHistories(
+  jsonlFilePath: string,
+  sessionCwd: string
+): Promise<Array<{ path: string; events: SessionFileChangeEvent[] }>> {
+  const raw = await fs.readFile(jsonlFilePath, 'utf8')
+  const claudeHome = join(homedir(), '.claude')
+  const byPath = new Map<string, SessionFileChangeEvent[]>()
+  for (const line of raw.split('\n')) {
+    if (!line.trim() || line.includes('"type":"attachment"')) continue
+    let entry: any
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const message = entry.message
+    if (!message || typeof message !== 'object' || message.role !== 'assistant') continue
+    if (!Array.isArray(message.content)) continue
+    const entryCwd = typeof entry.cwd === 'string' ? entry.cwd : sessionCwd
+    for (const block of message.content) {
+      if (!block || block.type !== 'tool_use' || !FILE_EDIT_TOOLS.has(block.name)) continue
+      const rawPath = String(block.input?.file_path ?? block.input?.notebook_path ?? block.input?.path ?? '')
+      if (!rawPath) continue
+      const target = normalizeForCompare(rawPath, entryCwd)
+      if (!target || target === claudeHome || target.startsWith(`${claudeHome}/`)) continue
+      const ts = typeof entry.timestamp === 'string' ? entry.timestamp : ''
+      const events = buildToolEvents(block, pathLabelFor(target, sessionCwd), ts)
+      if (events.length === 0) continue
+      const list = byPath.get(target) ?? []
+      list.push(...events)
+      byPath.set(target, list)
+    }
+  }
+  return [...byPath.entries()]
+    .map(([path, events]) => ({
+      path,
+      events: [...events].sort((a, b) => (b.ts || '').localeCompare(a.ts || ''))
+    }))
+    .sort((a, b) => (b.events[0]?.ts || '').localeCompare(a.events[0]?.ts || ''))
 }

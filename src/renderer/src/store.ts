@@ -56,6 +56,7 @@ export interface AcpTabState {
   tools: AcpToolCallState[]
   permission: AcpPermissionState | null
   modes?: { currentModeId: string; availableModes: AcpModeInfo[] }
+  pinned?: boolean
 }
 
 export interface ChangesTabState {
@@ -64,9 +65,21 @@ export interface ChangesTabState {
   title: string
   cwd: string
   projectId: string | null
+  pinned?: boolean
 }
 
-export type WorkspaceTab = TerminalTabState | AcpTabState | ChangesTabState
+export interface FileTabState {
+  kind: 'file'
+  id: string
+  title: string
+  cwd: string
+  path: string
+  projectId: string | null
+  sessionId?: string
+  pinned?: boolean
+}
+
+export type WorkspaceTab = TerminalTabState | AcpTabState | ChangesTabState | FileTabState
 
 interface AppStore {
   state: AppState | null
@@ -116,7 +129,12 @@ interface AppStore {
   openTerminalTab: (input: TerminalStartInput) => Promise<void>
   openAcpTab: (input: Omit<AcpStartInput, 'tabId'> & { initialPrompt?: string }) => Promise<void>
   openChangesTab: (input: { cwd: string; title?: string; projectId?: string | null }) => void
+  openFileTab: (input: { cwd: string; path: string; title?: string; projectId?: string | null; sessionId?: string }) => void
   closeTab: (tabId: string) => Promise<void>
+  closeOtherTabs: (tabId: string) => Promise<void>
+  closeAllTabs: () => Promise<void>
+  renameTab: (tabId: string, title: string) => void
+  togglePinTab: (tabId: string) => void
   sendAcpPrompt: (tabId: string, text: string) => Promise<void>
   cancelAcp: (tabId: string) => Promise<void>
   respondAcpPermission: (tabId: string, optionId: string | null) => Promise<void>
@@ -141,6 +159,25 @@ function updateTab<T extends WorkspaceTab>(
   updater: (tab: T) => T
 ): WorkspaceTab[] {
   return tabs.map((tab) => (tab.id === tabId ? updater(tab as T) : tab))
+}
+
+function orderTabs(tabs: WorkspaceTab[]): WorkspaceTab[] {
+  return [...tabs.filter((tab) => tab.pinned), ...tabs.filter((tab) => !tab.pinned)]
+}
+
+async function disposeTabs(tabs: WorkspaceTab[]): Promise<void> {
+  let hasTerminal = false
+  await Promise.all(
+    tabs.map(async (tab) => {
+      if (tab.kind === 'terminal') {
+        hasTerminal = true
+        await window.api.terminalClose(tab.id).catch(() => undefined)
+      } else if (tab.kind === 'acp') {
+        await window.api.acpClose(tab.id).catch(() => undefined)
+      }
+    })
+  )
+  if (hasTerminal) setTimeout(() => void useAppStore.getState().rescanSilent(), 300)
 }
 
 export const useAppStore = create<AppStore>((set, get) => ({
@@ -170,7 +207,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       // 渲染层刷新/重载后，主进程里残留的 ACP 会话已无法在界面找回，直接回收。
       const orphanAcpTabs = await window.api.acpList().catch(() => [] as string[])
       for (const tabId of orphanAcpTabs) void window.api.acpClose(tabId).catch(() => undefined)
-      const terminalTabs: WorkspaceTab[] = terminals.map((info) => ({ kind: 'terminal', ...info }))
+      const terminalTabs: WorkspaceTab[] = orderTabs(terminals.map((info) => ({ kind: 'terminal', ...info })))
       set({
         state,
         loading: false,
@@ -521,17 +558,78 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set((prev) => ({ tabs: [...prev.tabs, tab], activeTabId: tab.id }))
   },
 
+  openFileTab: (input) => {
+    const existing = get().tabs.find((tab) => tab.kind === 'file' && tab.path === input.path)
+    if (existing) {
+      set({ activeTabId: existing.id })
+      return
+    }
+    const tab: FileTabState = {
+      kind: 'file',
+      id: newId('file'),
+      title: input.title || input.path.split('/').pop() || input.path,
+      cwd: input.cwd,
+      path: input.path,
+      projectId: input.projectId ?? null,
+      sessionId: input.sessionId
+    }
+    set((prev) => ({ tabs: [...prev.tabs, tab], activeTabId: tab.id }))
+  },
+
   closeTab: async (tabId) => {
     const tab = get().tabs.find((item) => item.id === tabId)
     if (!tab) return
-    if (tab.kind === 'terminal') {
-      await window.api.terminalClose(tabId).catch(() => undefined)
-      setTimeout(() => void get().rescanSilent(), 300)
-    } else if (tab.kind === 'acp') await window.api.acpClose(tabId).catch(() => undefined)
+    await disposeTabs([tab])
     set((prev) => ({
       tabs: prev.tabs.filter((item) => item.id !== tabId),
       activeTabId: prev.activeTabId === tabId ? null : prev.activeTabId
     }))
+  },
+
+  closeOtherTabs: async (tabId) => {
+    const tabs = get().tabs
+    if (!tabs.some((item) => item.id === tabId)) return
+    const closeIds = new Set(tabs.filter((item) => item.id !== tabId && !item.pinned).map((item) => item.id))
+    await disposeTabs(tabs.filter((item) => closeIds.has(item.id)))
+    set((prev) => ({
+      tabs: prev.tabs.filter((item) => !closeIds.has(item.id)),
+      activeTabId: tabId
+    }))
+  },
+
+  closeAllTabs: async () => {
+    const closeIds = new Set(get().tabs.filter((item) => !item.pinned).map((item) => item.id))
+    if (closeIds.size === 0) return
+    await disposeTabs(get().tabs.filter((item) => closeIds.has(item.id)))
+    set((prev) => {
+      const tabs = prev.tabs.filter((item) => !closeIds.has(item.id))
+      return {
+        tabs,
+        activeTabId: tabs.some((item) => item.id === prev.activeTabId) ? prev.activeTabId : (tabs[0]?.id ?? null)
+      }
+    })
+  },
+
+  renameTab: (tabId, title) => {
+    const next = title.trim()
+    const tab = get().tabs.find((item) => item.id === tabId)
+    if (!next || !tab) return
+    set((prev) => ({
+      tabs: updateTab<WorkspaceTab>(prev.tabs, tabId, (current) => ({ ...current, title: next }) as WorkspaceTab)
+    }))
+    if (tab.kind === 'terminal') void window.api.terminalUpdate(tabId, { title: next }).catch(() => undefined)
+  },
+
+  togglePinTab: (tabId) => {
+    const tab = get().tabs.find((item) => item.id === tabId)
+    if (!tab) return
+    const pinned = !tab.pinned
+    set((prev) => ({
+      tabs: orderTabs(
+        updateTab<WorkspaceTab>(prev.tabs, tabId, (current) => ({ ...current, pinned }) as WorkspaceTab)
+      )
+    }))
+    if (tab.kind === 'terminal') void window.api.terminalUpdate(tabId, { pinned }).catch(() => undefined)
   },
 
   sendAcpPrompt: async (tabId, text) => {

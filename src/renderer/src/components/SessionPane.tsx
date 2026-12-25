@@ -3,6 +3,7 @@ import { TerminalPane } from '@/components/TerminalPane'
 import { AcpChatPane } from '@/components/AcpChatPane'
 import { ChangesPane } from '@/components/ChangesPane'
 import { WorkspaceSidebar } from '@/components/WorkspaceSidebar'
+import { FilePane } from '@/components/FilePane'
 
 export function SessionPane() {
   const tabs = useAppStore((s) => s.tabs)
@@ -26,6 +27,8 @@ export function SessionPane() {
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">
               {tab.kind === 'terminal' ? (
                 <TerminalPane tabId={tab.id} active />
+              ) : tab.kind === 'file' ? (
+                <FilePane tab={tab} />
               ) : (
                 <AcpChatPane tabId={tab.id} />
               )}
@@ -33,7 +36,13 @@ export function SessionPane() {
             <WorkspaceSidebar
               cwd={tab.cwd}
               projectId={tab.projectId ?? null}
-              sessionId={tab.kind === 'terminal' ? tab.sessionId ?? tab.resumeSessionId : tab.sessionId}
+              sessionId={
+                tab.kind === 'terminal'
+                  ? tab.sessionId ?? tab.resumeSessionId
+                  : tab.kind === 'file'
+                    ? tab.sessionId
+                    : tab.sessionId
+              }
             />
           </div>
         )}

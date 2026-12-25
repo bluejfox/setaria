@@ -80,7 +80,7 @@ export default function App() {
       : VIEW_TITLE[view]
 
   const subtitle = activeTab
-    ? `${{ terminal: '终端', acp: '对话', changes: '改动' }[activeTab.kind]} · ${activeTab.cwd}`
+    ? `${{ terminal: '终端', acp: '对话', changes: '改动', file: '文件' }[activeTab.kind]} · ${activeTab.cwd}`
     : view === 'dashboard'
       ? `${state.projects.length} 个项目 · ${state.sessions.length} 个会话 · ${formatTime(state.scannedAt)} 扫描`
       : view === 'unassigned'
@@ -167,7 +167,11 @@ export default function App() {
               <SessionPane />
             </div>
           ) : (
-            <div key={`${view}:${projectId ?? ''}:${viewNonce}`} className="flex-1 overflow-y-auto">
+            <div
+              key={`${view}:${projectId ?? ''}:${viewNonce}`}
+              data-main-scroll
+              className="flex-1 overflow-y-auto"
+            >
               {view === 'dashboard' && <DashboardView onNewProject={() => setProjectDialog({})} />}
               {view === 'unassigned' && <SessionsView unassignedOnly />}
               {projectScoped && (

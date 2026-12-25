@@ -418,7 +418,7 @@ export function SessionDrawer() {
             ) : (
               <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
                 {tasks.map((task) => (
-                  <TaskRow key={task.id} task={task} showProject={false} />
+                  <TaskRow key={task.id} task={task} columns={state.taskColumns} showProject={false} />
                 ))}
               </div>
             )}
@@ -454,7 +454,7 @@ function Meta({
   )
 }
 
-function CommitRow({ commit, sessionCwd }: { commit: SessionCommit; sessionCwd: string }) {
+export function CommitRow({ commit, sessionCwd }: { commit: SessionCommit; sessionCwd: string }) {
   const [open, setOpen] = useState(false)
   const [detail, setDetail] = useState<{
     loading: boolean

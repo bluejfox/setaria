@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Folder, FolderOpen, X } from 'lucide-react'
 import type { Project, TaskPriority } from '@shared/types'
 import { useAppStore } from '@/store'
@@ -167,10 +167,12 @@ export function TaskDialog({
 }) {
   const projects = useAppStore((s) => s.state?.projects ?? [])
   const columns = useAppStore((s) => s.state?.taskColumns ?? [])
+  const sessions = useAppStore((s) => s.state?.sessions ?? [])
   const createTask = useAppStore((s) => s.createTask)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [projectId, setProjectId] = useState(defaultProjectId ?? '')
+  const [sessionId, setSessionId] = useState('')
   const [statusId, setStatusId] = useState(
     () => columns.find((column) => column.id === 'todo')?.id ?? columns[0]?.id ?? 'todo'
   )
@@ -178,6 +180,15 @@ export function TaskDialog({
   const [dueDate, setDueDate] = useState('')
   const [tagsText, setTagsText] = useState('')
   const [saving, setSaving] = useState(false)
+  const sortedSessions = useMemo(
+    () =>
+      [...sessions].sort((a, b) => {
+        const aSame = a.projectId === projectId ? 0 : 1
+        const bSame = b.projectId === projectId ? 0 : 1
+        return aSame - bSame || (b.updatedAt || '').localeCompare(a.updatedAt || '')
+      }),
+    [sessions, projectId]
+  )
 
   const submit = async () => {
     if (!title.trim()) return
@@ -189,7 +200,8 @@ export function TaskDialog({
       statusId,
       priority,
       tags: tagsText.split(/[,，]/),
-      dueDate: dueDate || null
+      dueDate: dueDate || null,
+      sessionId: sessionId || null
     })
     setSaving(false)
     if (ok) onClose()
@@ -215,6 +227,34 @@ export function TaskDialog({
             value={description}
             onChange={(event) => setDescription(event.target.value)}
           />
+        </div>
+        <div>
+          <label className={LABEL}>关联会话（可选）</label>
+          <Select
+            className={INPUT}
+            value={sessionId}
+            onChange={(value) => {
+              setSessionId(value)
+              const session = sessions.find((item) => item.id === value)
+              if (session?.projectId) setProjectId(session.projectId)
+            }}
+            options={[
+              { value: '', label: '不关联会话' },
+              ...sortedSessions.map((session) => {
+                const projectName = projects.find((project) => project.id === session.projectId)?.name
+                const titleText =
+                  session.title.length > 32 ? `${session.title.slice(0, 32)}…` : session.title || session.id.slice(0, 8)
+                return {
+                  value: session.id,
+                  label: projectName ? `${titleText} · ${projectName}` : titleText
+                }
+              })
+            ]}
+            title="关联已存在的会话"
+          />
+          <p className="mt-1.5 text-[11.5px] leading-4 text-faint">
+            关联后，任务会显示在该会话下；点击开始处理会续跑所关联的会话。
+          </p>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>

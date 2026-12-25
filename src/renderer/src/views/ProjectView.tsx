@@ -6,6 +6,7 @@ import { TaskRow } from '@/components/TaskRow'
 import { SessionList } from '@/components/SessionList'
 import { BoardView } from '@/views/TasksView'
 import { ListSearchBar } from '@/components/ListSearchBar'
+import { VirtualTaskList } from '@/components/VirtualTaskList'
 import { isClosedStatus } from '@/lib/task'
 import { formatBytes, formatTime } from '@/lib/format'
 
@@ -252,7 +253,7 @@ export function ProjectView({
   }
 
   return (
-    <div className="flex w-full min-w-0 flex-col gap-6 px-[10px] py-5">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-4 overflow-hidden px-[10px] py-5">
       <section className="rounded-lg border border-line bg-panel p-4">
         <div className="flex items-start gap-3">
           <Folder size={16} strokeWidth={1.8} className="mt-1 shrink-0 text-muted" />
@@ -364,7 +365,7 @@ export function ProjectView({
       </section>
 
       {sessionsPage ? (
-        <section>
+        <section className="flex min-h-0 flex-1 flex-col">
           <ListSearchBar
             query={sessionQuery}
             onQueryChange={setSessionQuery}
@@ -392,6 +393,7 @@ export function ProjectView({
             }
           />
 
+          <div className="min-h-0 flex-1 overflow-y-auto">
           {tab === 'sessions' ? (
             sessions.length === 0 ? (
               <div className="rounded-lg border border-line bg-panel px-3.5 py-6 text-center text-[12.5px] text-faint">
@@ -479,9 +481,10 @@ export function ProjectView({
               ))}
             </div>
           )}
+          </div>
         </section>
       ) : taskView === 'board' ? (
-        <section>
+        <section className="flex min-h-0 flex-1 flex-col">
           <ListSearchBar
             query={taskQuery}
             onQueryChange={setTaskQuery}
@@ -529,7 +532,7 @@ export function ProjectView({
           )}
         </section>
       ) : (
-        <section>
+        <section className="flex min-h-0 flex-1 flex-col">
           <ListSearchBar
             query={taskQuery}
             onQueryChange={setTaskQuery}
@@ -566,10 +569,12 @@ export function ProjectView({
                 清除搜索与筛选
               </button>
             </div>
+          ) : filteredTasks.length > 40 ? (
+            <VirtualTaskList tasks={filteredTasks} columns={state.taskColumns} />
           ) : (
             <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
               {filteredTasks.map((task) => (
-                <TaskRow key={task.id} task={task} showProject={false} />
+                <TaskRow key={task.id} task={task} columns={state.taskColumns} showProject={false} />
               ))}
             </div>
           )}

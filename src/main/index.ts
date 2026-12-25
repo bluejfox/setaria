@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
-import { claudeProjectsRoots, extractFileChanges, scanClaudeSessions, type ParsedClaudeSession } from './claude'
+import { claudeProjectsRoots, extractAllFileHistories, extractFileChanges, scanClaudeSessions, type ParsedClaudeSession } from './claude'
 import { Store } from './store'
 import { LocalTaskSource, PLANNED_TASK_SOURCES, type TaskSourceProvider } from './taskSource'
 import { analyzeSession } from './sessionAnalysis'
@@ -12,7 +12,7 @@ import { archiveSessionFiles, deleteSessionFiles, restoreArchivedSession } from 
 import { TerminalManager } from './terminal'
 import { AcpManager } from './acp'
 import { getCommitDetail, getFileCommitDiff, getFileHistory, getGitChanges } from './git'
-import { createEntry, deleteEntry, duplicateEntry, listDirectory, renameEntry } from './fsList'
+import { createEntry, deleteEntry, duplicateEntry, listDirectory, readFilePreview, renameEntry, writeFileText } from './fsList'
 import type {
   AcpEvent,
   AcpStartInput,
@@ -502,14 +502,36 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('task:create', async (_event, input: TaskCreateInput): Promise<AppState> => {
-    taskSource.createTask(input)
+    let linkedSession: { id: string; title: string; cwd: string; projectId: string | null } | undefined
+    if (input.sessionId) {
+      const session = parsedSessions.find((item) => item.id === input.sessionId)
+      if (!session) throw new Error('关联的会话不存在或已归档')
+      linkedSession = {
+        id: session.id,
+        title: session.title,
+        cwd: session.cwd,
+        projectId: matchProjectId(session.cwd, store.projects)
+      }
+    }
+    taskSource.createTask(input, linkedSession)
     await store.save()
     return buildState()
   })
 
   ipcMain.handle('task:update', async (_event, id: string, patch: TaskUpdateInput): Promise<AppState> => {
     const revision = store.analysisFeedback.revision
-    taskSource.updateTask(id, patch)
+    let linkedSession: { id: string; title: string; cwd: string; projectId: string | null } | undefined
+    if (patch.sessionId) {
+      const session = parsedSessions.find((item) => item.id === patch.sessionId)
+      if (!session) throw new Error('关联的会话不存在或已归档')
+      linkedSession = {
+        id: session.id,
+        title: session.title,
+        cwd: session.cwd,
+        projectId: matchProjectId(session.cwd, store.projects)
+      }
+    }
+    taskSource.updateTask(id, patch, linkedSession)
     await store.save()
     if (store.analysisFeedback.revision > revision) scheduleRuleMerge()
     return buildState()
@@ -554,6 +576,10 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('fs:list-directory', async (_event, dir: string) => listDirectory(dir))
+  ipcMain.handle('fs:read-file-preview', async (_event, path: string) => readFilePreview(path))
+  ipcMain.handle('fs:write-file-text', async (_event, path: string, content: string, expectedMtimeMs?: number) =>
+    writeFileText(path, content, expectedMtimeMs)
+  )
   ipcMain.handle('fs:create-entry', async (_event, parentDir: string, name: string, kind: 'file' | 'folder') =>
     createEntry(parentDir, name, kind)
   )
@@ -563,6 +589,10 @@ function registerIpc(): void {
 
   ipcMain.handle('shell:open-path', async (_event, path: string): Promise<void> => {
     if (path) await shell.openPath(path)
+  })
+
+  ipcMain.handle('shell:open-external', async (_event, url: string): Promise<void> => {
+    if (/^https?:\/\//i.test(url)) await shell.openExternal(url)
   })
 
   ipcMain.handle('shell:show-item', async (_event, path: string): Promise<void> => {
@@ -589,6 +619,17 @@ function registerIpc(): void {
       return { ok: true, events }
     } catch (error) {
       return { ok: false, events: [], error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle('session:file-histories', async (_event, sessionId: string) => {
+    const session = parsedSessions.find((item) => item.id === sessionId)
+    if (!session) return { ok: false, files: [], error: '会话不存在' }
+    try {
+      const files = await extractAllFileHistories(session.filePath, session.cwd)
+      return { ok: true, files }
+    } catch (error) {
+      return { ok: false, files: [], error: error instanceof Error ? error.message : String(error) }
     }
   })
 
@@ -669,6 +710,10 @@ function registerIpc(): void {
     return info
   })
   ipcMain.handle('terminal:list', async () => terminalManager.list())
+  ipcMain.handle(
+    'terminal:update',
+    async (_event, id: string, patch: { title?: string; pinned?: boolean }) => terminalManager.update(id, patch)
+  )
   ipcMain.handle('terminal:write', async (_event, id: string, data: string) => {
     terminalManager.write(id, data)
   })

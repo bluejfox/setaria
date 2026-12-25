@@ -26,12 +26,19 @@ export interface SessionAnalysisIngest {
 /**
  * 任务源抽象：本地任务先实现本地 provider，后续 GitHub/Jira 等按同一接口接入。
  */
+export interface LinkedSessionInfo {
+  id: string
+  title: string
+  cwd: string
+  projectId: string | null
+}
+
 export interface TaskSourceProvider {
   readonly info: TaskSourceInfo
   listTasks(): TaskItem[]
   getColumns(): TaskColumn[]
-  createTask(input: TaskCreateInput): TaskItem
-  updateTask(id: string, patch: TaskUpdateInput): TaskItem
+  createTask(input: TaskCreateInput, linkedSession?: LinkedSessionInfo): TaskItem
+  updateTask(id: string, patch: TaskUpdateInput, linkedSession?: LinkedSessionInfo): TaskItem
   deleteTask(id: string, recordFeedback?: boolean): void
   linkSession(id: string, sessionId: string): TaskItem
   addComment(id: string, text: string): TaskItem
@@ -148,13 +155,14 @@ export class LocalTaskSource implements TaskSourceProvider {
     })
   }
 
-  createTask(input: TaskCreateInput): TaskItem {
+  createTask(input: TaskCreateInput, linkedSession?: LinkedSessionInfo): TaskItem {
     const title = String(input.title ?? '').trim()
     if (!title) throw new Error('任务标题不能为空')
     const columns = this.store.taskColumns
     const statusId = this.resolveStatus(input.statusId, 'todo')
-    const projectId = input.projectId && this.store.projects.some((project) => project.id === input.projectId)
-      ? input.projectId
+    const requestedProjectId = input.projectId || linkedSession?.projectId || null
+    const projectId = requestedProjectId && this.store.projects.some((project) => project.id === requestedProjectId)
+      ? requestedProjectId
       : null
     const now = nowIso()
     const minOrder = this.store.tasks
@@ -167,9 +175,9 @@ export class LocalTaskSource implements TaskSourceProvider {
       projectId,
       origin: 'manual',
       source: 'manual',
-      sessionId: '',
-      sessionTitle: '',
-      sessionCwd: '',
+      sessionId: linkedSession?.id ?? '',
+      sessionTitle: linkedSession?.title ?? '',
+      sessionCwd: linkedSession?.cwd ?? '',
       title,
       description: String(input.description ?? '').trim(),
       statusId,
@@ -181,7 +189,12 @@ export class LocalTaskSource implements TaskSourceProvider {
       createdAt: now,
       updatedAt: now,
       comments: [],
-      activity: [makeActivity('created', '任务已创建')]
+      activity: [
+        makeActivity(
+          'created',
+          linkedSession ? `任务已创建并关联会话：${linkedSession.title}` : '任务已创建'
+        )
+      ]
     }
     this.store.tasks.push(task)
     return task
@@ -214,12 +227,40 @@ export class LocalTaskSource implements TaskSourceProvider {
     return this.store.projects.find((project) => project.id === projectId)?.name ?? projectId
   }
 
-  updateTask(id: string, patch: TaskUpdateInput): TaskItem {
+  updateTask(id: string, patch: TaskUpdateInput, linkedSession?: LinkedSessionInfo): TaskItem {
     const task = this.requireTask(id)
     const now = nowIso()
     let changed = false
     let statusChanged = false
     const edits: Array<{ field: 'title' | 'description' | 'status'; before: string; after: string }> = []
+
+    if (patch.sessionId && linkedSession && task.sessionId !== linkedSession.id) {
+      const hadSession = Boolean(task.sessionId)
+      const oldSessionLabel = task.sessionTitle || task.sessionId.slice(0, 8)
+      task.sessionId = linkedSession.id
+      task.sessionTitle = linkedSession.title
+      task.sessionCwd = linkedSession.cwd
+      changed = true
+      const oldProject = task.projectId
+      if (linkedSession.projectId && this.store.projects.some((project) => project.id === linkedSession.projectId)) {
+        task.projectId = linkedSession.projectId
+        if (oldProject !== task.projectId) {
+          const oldLabel = this.projectLabel(oldProject)
+          const newLabel = this.projectLabel(task.projectId)
+          task.activity.push(
+            makeActivity('edited', `项目：${oldLabel} → ${newLabel}`, 'me', 'project', oldLabel, newLabel)
+          )
+        }
+      }
+      const newSessionLabel = linkedSession.title || linkedSession.id.slice(0, 8)
+      task.activity.push(
+        makeActivity(
+          'session',
+          hadSession ? `更换关联会话：${oldSessionLabel} → ${newSessionLabel}` : `关联会话：${newSessionLabel}`,
+          'me'
+        )
+      )
+    }
 
     if (typeof patch.title === 'string') {
       const title = patch.title.trim()

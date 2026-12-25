@@ -15,6 +15,9 @@ const api: HarnessConsoleApi = {
   saveProject: (input) => ipcRenderer.invoke('project:save', input),
   pickLocalDirectory: () => ipcRenderer.invoke('project:pick-directory'),
   listDirectory: (path) => ipcRenderer.invoke('fs:list-directory', path),
+  readFilePreview: (path) => ipcRenderer.invoke('fs:read-file-preview', path),
+  writeFileText: (path, content, expectedMtimeMs) =>
+    ipcRenderer.invoke('fs:write-file-text', path, content, expectedMtimeMs),
   createEntry: (parentDir, name, kind) => ipcRenderer.invoke('fs:create-entry', parentDir, name, kind),
   renameEntry: (path, newName) => ipcRenderer.invoke('fs:rename-entry', path, newName),
   deleteEntry: (path) => ipcRenderer.invoke('fs:delete-entry', path),
@@ -33,6 +36,7 @@ const api: HarnessConsoleApi = {
   deleteTask: (id) => ipcRenderer.invoke('task:delete', id),
   saveTaskColumns: (columns) => ipcRenderer.invoke('task:columns', columns),
   openPath: (path) => ipcRenderer.invoke('shell:open-path', path),
+  openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   showItemInFolder: (path) => ipcRenderer.invoke('shell:show-item', path),
   gitChanges: (repoPath) => ipcRenderer.invoke('git:changes', repoPath),
   gitCommitDetail: (repoPath, hash, fallbackCwd) =>
@@ -42,12 +46,14 @@ const api: HarnessConsoleApi = {
     ipcRenderer.invoke('git:file-commit-diff', repoPath, hash, filePath, fallbackCwd),
   sessionFileHistory: (sessionId, filePath) =>
     ipcRenderer.invoke('session:file-history', sessionId, filePath),
+  sessionFileHistories: (sessionId) => ipcRenderer.invoke('session:file-histories', sessionId),
   sessionArchive: (sessionId) => ipcRenderer.invoke('session:archive', sessionId),
   sessionDelete: (sessionId) => ipcRenderer.invoke('session:delete', sessionId),
   sessionRestore: (sessionId) => ipcRenderer.invoke('session:restore', sessionId),
 
   terminalStart: (input) => ipcRenderer.invoke('terminal:start', input),
   terminalList: () => ipcRenderer.invoke('terminal:list'),
+  terminalUpdate: (id, patch) => ipcRenderer.invoke('terminal:update', id, patch),
   terminalWrite: (id, data) => ipcRenderer.invoke('terminal:write', id, data),
   terminalResize: (id, cols, rows) => ipcRenderer.invoke('terminal:resize', id, cols, rows),
   terminalKill: (id) => ipcRenderer.invoke('terminal:kill', id),

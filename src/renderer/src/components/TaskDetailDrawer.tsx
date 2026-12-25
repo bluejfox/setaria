@@ -70,6 +70,11 @@ export function TaskDetailDrawer() {
   const cwd = task.sessionCwd || project?.repoPaths[0] || ''
   const activity = [...task.activity].sort((a, b) => b.at.localeCompare(a.at))
   const comments = [...(task.comments ?? [])].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const linkableSessions = [...state.sessions].sort((a, b) => {
+    const aSame = a.projectId === task.projectId ? 0 : 1
+    const bSame = b.projectId === task.projectId ? 0 : 1
+    return aSame - bSame || (b.updatedAt || '').localeCompare(a.updatedAt || '')
+  })
 
   const commitTitle = () => {
     if (skipTitleBlurRef.current) {
@@ -350,6 +355,58 @@ export function TaskDetailDrawer() {
               <>
                 <div className={FIELD_LABEL}>来源</div>
                 <div className="text-[12.5px] text-muted">手动创建 · {formatDateTime(task.createdAt)}</div>
+                <div className="mt-3">
+                  <label className={FIELD_LABEL}>关联会话</label>
+                  <Select
+                    className={INPUT}
+                    value={task.sessionId || ''}
+                    placeholder="选择已有会话…"
+                    onChange={(value) => {
+                      if (value) void updateTask(task.id, { sessionId: value })
+                    }}
+                    options={linkableSessions.map((session) => {
+                      const projectName = projects.find((project) => project.id === session.projectId)?.name
+                      const titleText =
+                        session.title.length > 32
+                          ? `${session.title.slice(0, 32)}…`
+                          : session.title || session.id.slice(0, 8)
+                      return {
+                        value: session.id,
+                        label: projectName ? `${titleText} · ${projectName}` : titleText
+                      }
+                    })}
+                    title="关联已有会话"
+                  />
+                  {task.sessionId &&
+                    (linkedSession ? (
+                      <div className="mt-2 flex items-center gap-2">
+                        <span
+                          className="min-w-0 flex-1 truncate font-mono text-[11px] text-faint"
+                          title={linkedSession.cwd}
+                        >
+                          {linkedSession.cwd || '—'}
+                        </span>
+                        <button
+                          className={`${ACTION_BTN} h-6 shrink-0 border border-line px-2 text-muted hover:bg-hover hover:text-ink`}
+                          onClick={() => {
+                            closeTask()
+                            openSession(task.sessionId)
+                          }}
+                        >
+                          查看会话
+                        </button>
+                      </div>
+                    ) : archivedSession ? (
+                      <div className="mt-2 text-[11.5px] text-faint">
+                        关联会话已归档（归档于 {formatTime(archivedSession.archivedAt)}，可在「会话 → 已归档」中恢复）
+                      </div>
+                    ) : (
+                      <div className="mt-2 text-[11.5px] text-faint">关联会话不存在</div>
+                    ))}
+                  <p className="mt-1.5 text-[11.5px] leading-4 text-faint">
+                    可随时选择或更换关联会话；点击开始处理会续跑所关联的会话。
+                  </p>
+                </div>
               </>
             )}
           </div>
