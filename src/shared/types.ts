@@ -68,6 +68,12 @@ export interface SessionAnalysisTaskResult {
   evidence?: string
 }
 
+export interface SessionAnalysisSuggestedTask {
+  title: string
+  description: string
+  status: SessionAnalysisTaskStatus
+}
+
 export interface SessionAnalysisRecord {
   sessionId: string
   fingerprint: string
@@ -75,7 +81,32 @@ export interface SessionAnalysisRecord {
   summary: string
   outcome: 'completed' | 'partial' | 'blocked' | 'unknown'
   tasks: SessionAnalysisTaskResult[]
+  taskId?: string
   error?: string
+}
+
+export interface TaskConvergenceSessionPreview {
+  sessionId: string
+  sessionTitle: string
+  targetTaskNumber: number
+  targetTaskTitle: string
+  targetReason: 'session-analysis' | 'manual' | 'user-modified' | 'auto'
+  preservedTaskNumbers: number[]
+  mergedTaskNumbers: number[]
+  remainingTaskNumbers: number[]
+}
+
+export interface TaskConvergencePreview {
+  sessions: TaskConvergenceSessionPreview[]
+  tasksBefore: number
+  tasksAfter: number
+  tasksRemoved: number
+  affectedSessions: number
+}
+
+export interface TaskConvergenceResult {
+  preview: TaskConvergencePreview
+  backupPath?: string
 }
 
 export interface TaskSourceInfo {
@@ -433,6 +464,8 @@ export interface HarnessConsoleApi {
   deleteAnalysisRule(id: string): Promise<AppState>
   regenerateAnalysisRules(): Promise<AppState>
   clearAnalysisFeedback(): Promise<AppState>
+  convergeTasksPreview(): Promise<TaskConvergencePreview>
+  convergeTasks(): Promise<TaskConvergenceResult>
   removeProject(id: string): Promise<AppState>
   createTask(input: TaskCreateInput): Promise<AppState>
   updateTask(id: string, patch: TaskUpdateInput): Promise<AppState>

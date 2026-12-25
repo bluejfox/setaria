@@ -15,7 +15,7 @@ import {
   Sparkles,
   Trash2
 } from 'lucide-react'
-import type { AnalysisFeedbackEvent, AppSettings } from '@shared/types'
+import type { AnalysisFeedbackEvent, AppSettings, TaskConvergencePreview, TaskConvergenceResult } from '@shared/types'
 import { useAppStore } from '@/store'
 import { formatDateTime } from '@/lib/format'
 import { Select } from './Select'
@@ -167,6 +167,9 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const notify = useAppStore((s) => s.notify)
   const [pane, setPane] = useState<PaneId>('general')
   const [query, setQuery] = useState('')
+  const [convergencePreview, setConvergencePreview] = useState<TaskConvergencePreview | null>(null)
+  const [convergenceResult, setConvergenceResult] = useState<TaskConvergenceResult | null>(null)
+  const [convergenceBusy, setConvergenceBusy] = useState(false)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -198,6 +201,38 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const settings = state.settings
   const projectName = (id?: string | null) =>
     id ? (state.projects.find((project) => project.id === id)?.name ?? '未知项目') : '未归类'
+
+  const loadConvergencePreview = async () => {
+    setConvergenceBusy(true)
+    try {
+      setConvergencePreview(await window.api.convergeTasksPreview())
+    } catch (error) {
+      notify(`预览整理失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+    } finally {
+      setConvergenceBusy(false)
+    }
+  }
+
+  const runTaskConvergence = async () => {
+    if (!convergencePreview || convergencePreview.tasksRemoved === 0) return
+    const ok = window.confirm(
+      `将整理 ${convergencePreview.affectedSessions} 个会话：任务 ${convergencePreview.tasksBefore} → ${convergencePreview.tasksAfter}，删除 ${convergencePreview.tasksRemoved} 个自动任务。执行前会自动备份数据文件，继续？`
+    )
+    if (!ok) return
+    setConvergenceBusy(true)
+    try {
+      const result = await window.api.convergeTasks()
+      setConvergenceResult(result)
+      setConvergencePreview(await window.api.convergeTasksPreview())
+      const next = await window.api.getState()
+      useAppStore.setState({ state: next })
+      notify(`已整理会话任务，合并删除 ${convergencePreview.tasksRemoved} 个自动任务`)
+    } catch (error) {
+      notify(`整理失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+    } finally {
+      setConvergenceBusy(false)
+    }
+  }
 
   const updateSettings = async (patch: Partial<AppSettings>) => {
     try {
@@ -422,6 +457,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                 )}
 
                 {pane === 'data' && (
+                  <>
                   <SettingsSection title="本地数据">
                     <SettingRow icon={Database} title="数据文件" description={state.dataFilePath}>
                       <button
@@ -447,6 +483,79 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                       <span className="text-[12px] tabular-nums text-muted">{state.archivedSessions.length} 个</span>
                     </SettingRow>
                   </SettingsSection>
+                  <SettingsSection title="会话任务整理">
+                    <div className="px-4 py-3.5">
+                      <div className="flex items-start justify-between gap-4">
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium text-ink">整理重复的自动会话任务</div>
+                          <div className="mt-0.5 text-[11.5px] leading-4 text-faint">
+                            将自动分析生成且未修改的重复任务收敛到已有任务；手动创建或修改过的任务保留。
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line px-2.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
+                            disabled={convergenceBusy}
+                            onClick={() => void loadConvergencePreview()}
+                          >
+                            <RefreshCw size={12} className={convergenceBusy ? 'animate-spin' : ''} />
+                            预览整理
+                          </button>
+                          {convergencePreview && convergencePreview.tasksRemoved > 0 && (
+                            <button
+                              className="inline-flex h-7 items-center rounded-md bg-primary px-2.5 text-[12px] font-medium text-primary-fg transition-opacity hover:opacity-90 disabled:opacity-50"
+                              disabled={convergenceBusy}
+                              onClick={() => void runTaskConvergence()}
+                            >
+                              {convergenceBusy ? '处理中…' : '执行整理'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {convergenceResult && (
+                        <div className="mt-3 rounded-lg border border-ok/30 bg-ok/10 px-3 py-2 text-[11.5px] leading-5 text-ok">
+                          已完成整理：删除 {convergenceResult.preview.tasksRemoved} 个自动任务，任务总数{' '}
+                          {convergenceResult.preview.tasksBefore} → {convergenceResult.preview.tasksAfter}。
+                          {convergenceResult.backupPath && (
+                            <div className="mt-0.5 break-all font-mono text-[10.5px] text-faint">
+                              备份：{convergenceResult.backupPath}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {convergencePreview && (
+                        <div className="mt-3 rounded-lg border border-line bg-frame/50 px-3 py-2.5 text-[12px]">
+                          {convergencePreview.tasksRemoved === 0 ? (
+                            <div className="text-muted">当前没有需要整理的任务。</div>
+                          ) : (
+                            <>
+                              <div className="text-muted">
+                                预计处理 {convergencePreview.affectedSessions} 个会话，任务{' '}
+                                {convergencePreview.tasksBefore} → {convergencePreview.tasksAfter}，删除{' '}
+                                {convergencePreview.tasksRemoved} 个自动任务。
+                              </div>
+                              <div className="mt-2 max-h-[220px] divide-y divide-line/60 overflow-y-auto rounded-md border border-line bg-panel">
+                                {convergencePreview.sessions.map((session) => (
+                                  <div key={session.sessionId} className="px-2.5 py-2 text-[11.5px]">
+                                    <div className="truncate text-ink" title={session.sessionTitle}>
+                                      {session.sessionTitle}
+                                    </div>
+                                    <div className="mt-0.5 text-faint">
+                                      保留 #{session.targetTaskNumber}「{session.targetTaskTitle}」
+                                      {session.preservedTaskNumbers.length > 0 &&
+                                        `，另保留 ${session.preservedTaskNumbers.map((n) => `#${n}`).join('、')}`}
+                                      ；合并删除 {session.mergedTaskNumbers.map((n) => `#${n}`).join('、')}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </SettingsSection>
+                  </>
                 )}
 
                 {pane === 'about' && (

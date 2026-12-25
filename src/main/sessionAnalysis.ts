@@ -5,6 +5,7 @@ import readline from 'node:readline'
 import type {
   AnalysisFeedbackEvent,
   AnalysisRule,
+  SessionAnalysisSuggestedTask,
   SessionAnalysisTaskResult,
   SessionAnalysisTaskStatus
 } from '../shared/types'
@@ -14,7 +15,8 @@ import { resolveShellTools } from './env'
 export interface SessionAnalysisOutput {
   summary: string
   outcome: 'completed' | 'partial' | 'blocked' | 'unknown'
-  tasks: SessionAnalysisTaskResult[]
+  task: SessionAnalysisSuggestedTask
+  workItems: SessionAnalysisTaskResult[]
 }
 
 const ANALYSIS_SCHEMA = {
@@ -22,7 +24,17 @@ const ANALYSIS_SCHEMA = {
   properties: {
     summary: { type: 'string' },
     outcome: { type: 'string', enum: ['completed', 'partial', 'blocked', 'unknown'] },
-    tasks: {
+    task: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        description: { type: 'string' },
+        status: { type: 'string', enum: ['completed', 'in_progress', 'not_started', 'blocked'] }
+      },
+      required: ['title', 'description', 'status'],
+      additionalProperties: false
+    },
+    workItems: {
       type: 'array',
       items: {
         type: 'object',
@@ -37,23 +49,25 @@ const ANALYSIS_SCHEMA = {
       }
     }
   },
-  required: ['summary', 'outcome', 'tasks'],
+  required: ['summary', 'outcome', 'task', 'workItems'],
   additionalProperties: false
 }
 
-const ANALYSIS_PROMPT = `你是资深研发工作分析助手。下面给出一个 Claude Code 会话的摘录。请分析该会话"做了什么"，并从中提取任务清单。
+const ANALYSIS_PROMPT = `你是资深研发工作分析助手。下面给出一个 Claude Code 会话的摘录。请分析该会话"做了什么"，并把整个会话收敛为一个任务和若干工作项。
 
 要求：
 1. 只依据摘录内容，不臆造未出现的需求或结果。
 2. summary 用 1~3 句中文概括会话做了什么、产出与结果。
-3. tasks 提取该会话涉及的工作任务，一个会话可以包含多个任务（通常 1~8 个）：
-   - 每个任务是一条相对独立、可执行/可追踪的工作项，来自用户请求或会话中实际推进的工作；不要把同一个任务的多个步骤拆碎，也不要漏掉会话中推进的其他任务；
+3. task 用来说明整个会话对应的任务（每个会话只生成一个任务，不要拆成多个任务）：
    - title：简短明确，不超过 40 个字；
    - description：1~2 句说明任务内容以及结果/当前状态；
-   - status：completed（会话中有明确完成迹象或产出）、in_progress（已经开始但未完成）、not_started（提出但未开始）、blocked（被阻塞或等待他人/用户确认）；
-   - 即使会话只是问答或排查，也按"回答/排查了什么问题"提取为任务。
-4. outcome：completed（会话目标基本完成）、partial（部分完成）、blocked（被阻塞）、unknown（无法判断）。
-5. 只输出符合给定 JSON Schema 的内容，不要输出额外解释。`
+   - status：completed（会话中有明确完成迹象或产出）、in_progress（已经开始但未完成）、not_started（提出但未开始）、blocked（被阻塞或等待他人/用户确认）。
+4. workItems 提取该会话实际推进的主要工作项，只作为任务描述中的明细，不会单独创建任务，通常 0~8 项：
+   - 每个工作项是一条相对独立、可追踪的工作内容，不要把同一个任务的多个步骤拆碎；
+   - title 简短明确，不超过 40 个字；description 1~2 句说明内容及结果；status 取值同上；
+   - 即使会话只是问答或排查，也按"回答/排查了什么问题"提取为工作项；只有一个工作项时可只写 task 并返回空数组。
+5. outcome：completed（会话目标基本完成）、partial（部分完成）、blocked（被阻塞）、unknown（无法判断）。
+6. 只输出符合给定 JSON Schema 的内容，不要输出额外解释。`
 
 function summarizeTool(name: string, input: any): string {
   const value = input && typeof input === 'object' ? input : {}
@@ -204,23 +218,56 @@ function normalizeAnalysis(raw: any): SessionAnalysisOutput | null {
     ? raw.outcome
     : 'unknown'
   const validStatuses: SessionAnalysisTaskStatus[] = ['completed', 'in_progress', 'not_started', 'blocked']
-  const tasks: SessionAnalysisTaskResult[] = []
-  if (Array.isArray(raw.tasks)) {
-    for (const item of raw.tasks) {
-      if (!item || typeof item !== 'object') continue
-      const title = typeof item.title === 'string' ? item.title.trim() : ''
-      if (!title) continue
-      tasks.push({
-        title,
-        description: typeof item.description === 'string' ? item.description.trim() : '',
-        status: validStatuses.includes(item.status) ? item.status : 'not_started',
-        evidence: typeof item.evidence === 'string' ? item.evidence.trim() : undefined
-      })
-      if (tasks.length >= 12) break
+  const parseItem = (item: any): SessionAnalysisTaskResult | null => {
+    if (!item || typeof item !== 'object') return null
+    const title = typeof item.title === 'string' ? item.title.trim() : ''
+    if (!title) return null
+    return {
+      title,
+      description: typeof item.description === 'string' ? item.description.trim() : '',
+      status: validStatuses.includes(item.status) ? item.status : 'not_started',
+      evidence: typeof item.evidence === 'string' ? item.evidence.trim() : undefined
     }
   }
-  if (!summary && tasks.length === 0) return null
-  return { summary, outcome, tasks }
+
+  let task: SessionAnalysisSuggestedTask | null = null
+  const rawTask = raw.task && typeof raw.task === 'object' ? raw.task : null
+  if (rawTask) {
+    const item = parseItem(rawTask)
+    if (item) {
+      task = { title: item.title, description: item.description, status: item.status }
+    }
+  }
+  const workItems: SessionAnalysisTaskResult[] = []
+  if (Array.isArray(raw.workItems)) {
+    for (const rawItem of raw.workItems) {
+      const item = parseItem(rawItem)
+      if (!item) continue
+      workItems.push(item)
+      if (workItems.length >= 8) break
+    }
+  }
+  // 兼容旧版 tasks[] 输出：第一条作为会话任务，其余转为工作项
+  if (!task && Array.isArray(raw.tasks)) {
+    for (const rawItem of raw.tasks) {
+      const item = parseItem(rawItem)
+      if (!item) continue
+      if (!task) {
+        task = { title: item.title, description: item.description, status: item.status }
+      } else if (workItems.length < 8) {
+        workItems.push(item)
+      }
+    }
+  }
+  if (!summary && !task) return null
+  if (!task) {
+    task = {
+      title: summary.slice(0, 40) || '会话任务',
+      description: summary,
+      status: 'not_started'
+    }
+  }
+  return { summary, outcome, task, workItems }
 }
 
 export function runClaudeHeadless(

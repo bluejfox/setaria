@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type {
   AnalysisFeedbackEvent,
   HarnessTaskStatus,
+  SessionAnalysisSuggestedTask,
   SessionAnalysisTaskResult,
   TaskActivity,
   TaskColumn,
@@ -13,6 +14,13 @@ import type {
   TaskUpdateInput
 } from '../shared/types'
 import { isValidDueDate, normalizeTaskTags, Store } from './store'
+import {
+  absorbIntoTask,
+  analysisTaskToWorkItem,
+  composeSessionDescription,
+  isUserRetainedTask,
+  pickConvergenceTarget
+} from './taskConvergence'
 
 export interface SessionAnalysisIngest {
   sessionId: string
@@ -20,7 +28,9 @@ export interface SessionAnalysisIngest {
   sessionCwd: string
   projectId: string | null
   analyzedAt: string
-  tasks: SessionAnalysisTaskResult[]
+  summary: string
+  task: SessionAnalysisSuggestedTask
+  workItems: SessionAnalysisTaskResult[]
 }
 
 /**
@@ -45,17 +55,8 @@ export interface TaskSourceProvider {
   updateComment(taskId: string, commentId: string, text: string): TaskItem
   deleteComment(taskId: string, commentId: string): TaskItem
   saveColumns(columns: TaskColumn[]): void
-  applySessionAnalysis(input: SessionAnalysisIngest): void
+  applySessionAnalysis(input: SessionAnalysisIngest): string | null
   reassignProjects(resolver: (cwd: string) => string | null): void
-}
-
-function normalizeTitleKey(title: string): string {
-  return title.trim().toLowerCase().replace(/\s+/g, ' ')
-}
-
-function analysisTaskId(sessionId: string, title: string): string {
-  const hash = createHash('sha1').update(normalizeTitleKey(title)).digest('hex').slice(0, 10)
-  return `claude:${sessionId}:a-${hash}`
 }
 
 function analysisToHarnessStatus(status: SessionAnalysisTaskResult['status']): HarnessTaskStatus {
@@ -466,55 +467,23 @@ export class LocalTaskSource implements TaskSourceProvider {
     this.store.taskColumns = columns
   }
 
-  applySessionAnalysis(input: SessionAnalysisIngest): void {
+  applySessionAnalysis(input: SessionAnalysisIngest): string | null {
     const columns = this.store.taskColumns
     const now = input.analyzedAt || nowIso()
     const statusId = columns.some((column) => column.id === 'unconfirmed') ? 'unconfirmed' : columns[0].id
+    const workItems = input.workItems.map(analysisTaskToWorkItem)
+    const group = this.store.tasks.filter((task) => task.sessionId === input.sessionId)
+    const record = this.store.sessionAnalyses[input.sessionId]
+    const picked = pickConvergenceTarget(group, record?.taskId)
+    const canonicalId = `claude:${input.sessionId}:session`
 
-    // 旧版基于 TaskCreate/ToolWrite 自动提取的任务：被分析结果取代，未确认且未手改的移除
-    this.store.tasks = this.store.tasks.filter((task) => {
-      if (task.sessionId !== input.sessionId || task.analysis) return true
-      if (task.origin === 'session' && task.statusId === 'unconfirmed' && !task.titleOverridden && !task.descriptionOverridden) {
-        return false
-      }
-      return true
-    })
-
-    const existingAnalysisTasks = this.store.tasks.filter(
-      (task) => task.sessionId === input.sessionId && task.analysis
-    )
-    const existingById = new Map(this.store.tasks.map((task) => [task.id, task]))
-    const existingByTitle = new Map(existingAnalysisTasks.map((task) => [normalizeTitleKey(task.title), task]))
-    const kept = new Set<string>()
-
-    input.tasks.slice(0, 12).forEach((raw, index) => {
-      const title = String(raw.title ?? '').trim()
-      if (!title) return
-      const description = String(raw.description ?? '').trim()
-      const status = analysisToHarnessStatus(raw.status)
-      const candidateId = analysisTaskId(input.sessionId, title)
-      const existing =
-        existingById.get(candidateId) ?? existingByTitle.get(normalizeTitleKey(title)) ?? undefined
-      if (existing) {
-        existing.analysis = true
-        existing.origin = 'session'
-        existing.source = 'claude'
-        existing.sessionId = input.sessionId
-        existing.sessionTitle = input.sessionTitle
-        existing.sessionCwd = input.sessionCwd
-        existing.projectId = input.projectId
-        existing.harnessStatus = status
-        if (!existing.titleOverridden) existing.title = title
-        if (!existing.descriptionOverridden) existing.description = description
-        if (now > existing.updatedAt) existing.updatedAt = now
-        existing.order = index
-        if (!columns.some((column) => column.id === existing.statusId)) existing.statusId = columns[0].id
-        kept.add(existing.id)
-        return
-      }
-      if (this.store.deletedTaskIds.includes(candidateId)) return
+    if (!picked) {
+      const deletedCandidates = [record?.taskId, canonicalId].filter(
+        (id): id is string => typeof id === 'string' && this.store.deletedTaskIds.includes(id)
+      )
+      if (deletedCandidates.length > 0) return null
       const task: TaskItem = {
-        id: candidateId,
+        id: canonicalId,
         number: this.store.nextTaskNumber++,
         provider: 'local',
         projectId: input.projectId,
@@ -523,14 +492,14 @@ export class LocalTaskSource implements TaskSourceProvider {
         sessionId: input.sessionId,
         sessionTitle: input.sessionTitle,
         sessionCwd: input.sessionCwd,
-        title,
-        description,
+        title: input.task.title,
+        description: composeSessionDescription(input.task.description, input.summary, workItems),
         statusId,
         priority: null,
         tags: [],
         dueDate: null,
-        harnessStatus: status,
-        order: index,
+        harnessStatus: analysisToHarnessStatus(input.task.status),
+        order: 0,
         createdAt: now,
         updatedAt: now,
         analysis: true,
@@ -546,15 +515,38 @@ export class LocalTaskSource implements TaskSourceProvider {
         ]
       }
       this.store.tasks.push(task)
-      kept.add(task.id)
-    })
+      return task.id
+    }
 
-    // 重新分析后不再出现的旧分析任务：仍为待确认且未手改的移除，已确认/手改的保留
-    this.store.tasks = this.store.tasks.filter((task) => {
-      if (task.sessionId !== input.sessionId || !task.analysis) return true
-      if (kept.has(task.id)) return true
-      return !(task.statusId === 'unconfirmed' && !task.titleOverridden && !task.descriptionOverridden)
+    const target = picked.target
+    const merged = group.filter((task) => task.id !== target.id && !isUserRetainedTask(task))
+    if (target.origin !== 'manual' && !target.titleOverridden) {
+      target.title = input.task.title
+    }
+    absorbIntoTask(target, {
+      summary: input.summary,
+      workItems,
+      mergedTasks: merged,
+      now
     })
+    if (target.origin === 'session') {
+      target.analysis = true
+      target.source = 'claude'
+      target.sessionTitle = input.sessionTitle
+      target.sessionCwd = input.sessionCwd
+      if (input.projectId) target.projectId = input.projectId
+    } else {
+      if (!target.sessionTitle) target.sessionTitle = input.sessionTitle
+      if (!target.sessionCwd) target.sessionCwd = input.sessionCwd
+    }
+    target.harnessStatus = analysisToHarnessStatus(input.task.status)
+    if (!columns.some((column) => column.id === target.statusId)) target.statusId = columns[0].id
+    if (now > target.updatedAt) target.updatedAt = now
+    if (merged.length > 0) {
+      const removeIds = new Set(merged.map((task) => task.id))
+      this.store.tasks = this.store.tasks.filter((task) => !removeIds.has(task.id))
+    }
+    return target.id
   }
 
   reassignProjects(resolver: (cwd: string) => string | null): void {

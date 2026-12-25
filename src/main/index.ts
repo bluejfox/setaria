@@ -6,6 +6,11 @@ import { basename, join, resolve } from 'node:path'
 import { claudeProjectsRoots, extractAllFileHistories, extractFileChanges, scanClaudeSessions, type ParsedClaudeSession } from './claude'
 import { Store } from './store'
 import { LocalTaskSource, PLANNED_TASK_SOURCES, type TaskSourceProvider } from './taskSource'
+import {
+  applyTaskConvergence,
+  buildConvergencePreview,
+  TASK_CONVERGENCE_VERSION
+} from './taskConvergence'
 import { analyzeSession } from './sessionAnalysis'
 import { consolidateAnalysisRules } from './analysisFeedback'
 import { archiveSessionFiles, deleteSessionFiles, restoreArchivedSession } from './sessionFiles'
@@ -23,6 +28,7 @@ import type {
   SessionInfo,
   SuggestedProject,
   TaskColumn,
+  TaskConvergenceResult,
   TaskCreateInput,
   TaskItem,
   TaskUpdateInput,
@@ -175,23 +181,27 @@ async function triggerSessionAnalysis(): Promise<void> {
         events: store.analysisFeedback.events
       })
       const analyzedAt = new Date().toISOString()
+      const previousTaskId = store.sessionAnalyses[session.id]?.taskId
       if (result.ok) {
+        const taskId = taskSource.applySessionAnalysis({
+          sessionId: session.id,
+          sessionTitle: session.title,
+          sessionCwd: session.cwd,
+          projectId: matchProjectId(session.cwd, store.projects),
+          analyzedAt,
+          summary: result.output.summary,
+          task: result.output.task,
+          workItems: result.output.workItems
+        })
         store.sessionAnalyses[session.id] = {
           sessionId: session.id,
           fingerprint,
           analyzedAt,
           summary: result.output.summary,
           outcome: result.output.outcome,
-          tasks: result.output.tasks
+          tasks: result.output.workItems,
+          taskId: taskId ?? undefined
         }
-        taskSource.applySessionAnalysis({
-          sessionId: session.id,
-          sessionTitle: session.title,
-          sessionCwd: session.cwd,
-          projectId: matchProjectId(session.cwd, store.projects),
-          analyzedAt,
-          tasks: result.output.tasks
-        })
       } else {
         console.warn(`[analysis] 分析会话 ${session.id} 失败:`, result.error)
         store.sessionAnalyses[session.id] = {
@@ -201,6 +211,7 @@ async function triggerSessionAnalysis(): Promise<void> {
           summary: '',
           outcome: 'unknown',
           tasks: [],
+          taskId: previousTaskId,
           error: result.error || '分析失败'
         }
       }
@@ -377,6 +388,30 @@ function buildSuggestedProjects(sessions: SessionInfo[]): SuggestedProject[] {
     .sort((a, b) => b.sessionCount - a.sessionCount)
 }
 
+async function convergeStoredTasks(): Promise<TaskConvergenceResult> {
+  const preview = buildConvergencePreview(store)
+  if (preview.tasksRemoved === 0) {
+    if (store.taskConvergenceVersion < TASK_CONVERGENCE_VERSION) {
+      store.taskConvergenceVersion = TASK_CONVERGENCE_VERSION
+      await store.save()
+    }
+    return { preview }
+  }
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+  const backupPath = `${store.filePath}.bak-${stamp}`
+  let savedBackup: string | undefined
+  try {
+    await fs.copyFile(store.filePath, backupPath)
+    savedBackup = backupPath
+  } catch (error) {
+    console.warn('[converge] 备份数据文件失败:', error)
+  }
+  const applied = applyTaskConvergence(store)
+  store.taskConvergenceVersion = TASK_CONVERGENCE_VERSION
+  await store.save()
+  return { preview: applied, backupPath: savedBackup }
+}
+
 function registerIpc(): void {
   ipcMain.handle('state:get', async (): Promise<AppState> => {
     if (!scannedAt) await rescanClaude()
@@ -499,6 +534,13 @@ function registerIpc(): void {
     reconcileTasks()
     await store.save()
     return buildState()
+  })
+
+  ipcMain.handle('task:converge-preview', async () => buildConvergencePreview(store))
+  ipcMain.handle('task:converge', async (): Promise<TaskConvergenceResult> => {
+    const result = await convergeStoredTasks()
+    buildTaskStateBroadcast()
+    return result
   })
 
   ipcMain.handle('task:create', async (_event, input: TaskCreateInput): Promise<AppState> => {
@@ -778,6 +820,13 @@ app.whenReady().then(async () => {
   store = new Store(join(app.getPath('userData'), 'data.json'))
   await store.load()
   taskSource = new LocalTaskSource(store)
+  if (store.taskConvergenceVersion < TASK_CONVERGENCE_VERSION) {
+    try {
+      await convergeStoredTasks()
+    } catch (error) {
+      console.warn('[converge] 启动时整理会话任务失败:', error)
+    }
+  }
   terminalManager = new TerminalManager(broadcast as any)
   acpManager = new AcpManager((event: AcpEvent) => broadcast('acp:event', event))
   registerIpc()

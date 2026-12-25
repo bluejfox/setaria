@@ -39,6 +39,7 @@ interface DataFile {
   settings?: unknown
   analysisFeedback?: unknown
   ignoredProjectPaths?: unknown
+  taskConvergenceVersion?: number
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -225,6 +226,7 @@ export class Store {
   settings: AppSettings = { ...DEFAULT_SETTINGS }
   analysisFeedback: AnalysisFeedbackState = normalizeFeedback(null)
   ignoredProjectPaths: string[] = []
+  taskConvergenceVersion = 0
 
   constructor(private readonly file: string) {}
 
@@ -280,6 +282,7 @@ export class Store {
                   evidence: typeof task.evidence === 'string' ? task.evidence : undefined
                 }))
             : [],
+          taskId: typeof value.taskId === 'string' ? value.taskId : undefined,
           error: typeof value.error === 'string' ? value.error : undefined
         }
         analyses[sessionId] = record
@@ -314,6 +317,8 @@ export class Store {
     this.ignoredProjectPaths = Array.isArray(data.ignoredProjectPaths)
       ? data.ignoredProjectPaths.filter((item): item is string => typeof item === 'string')
       : []
+    this.taskConvergenceVersion =
+      typeof data.taskConvergenceVersion === 'number' ? data.taskConvergenceVersion : 0
   }
 
   private migrateTask(raw: unknown, fallbackNumber: number): TaskItem {
@@ -392,7 +397,8 @@ export class Store {
         ...this.analysisFeedback,
         merging: false
       },
-      ignoredProjectPaths: this.ignoredProjectPaths
+      ignoredProjectPaths: this.ignoredProjectPaths,
+      taskConvergenceVersion: this.taskConvergenceVersion
     }
     const tmp = `${this.file}.tmp`
     await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8')
